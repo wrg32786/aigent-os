@@ -40,6 +40,10 @@
 //     Run one deterministic control-loop turn (never a wall-clock sleep).
 //   flushControl()
 //     Run the pending control-input commit, if any.
+//   settleOperatorInput()   (optional)
+//     Let the time pass that the transport gives the child to read operator bytes it has just been
+//     sent. A transport may hold an automatic clear for a bounded time on bytes still in flight;
+//     it may never hold one on what the composer contains.
 //   operator(bytes), childOutput(bytes), resize(cols, rows), sigint(),
 //   childExit(code), observeClearReceipt(kind), cancel(), fireWatchdog(),
 //   shutdown(), flushHelper(), snapshot(), persistentState(which), cleanup().
@@ -281,6 +285,9 @@ export function defineTransportConformanceSuite(adapter, options = {}) {
       // load-bearing property that REMAINS is channel integrity — operator
       // bytes pass through as their own uncorrupted chunks and the control
       // sequence lands as its own exact chunks, never concatenated.
+      // 2026-11-28: the first attempt below follows a settle (settleOperatorInput). A transport may
+      // wait a bounded time for operator bytes it has just sent the child; that is a wait on bytes
+      // in flight, not a veto by an input state, and every state in this list still must not veto.
       const cases = [
         ['unsubmitted operator text', Buffer.from('draft'), null],
         ['active bracketed paste', Buffer.from('[200~draft'), null],
@@ -301,6 +308,8 @@ export function defineTransportConformanceSuite(adapter, options = {}) {
         await call(harness, 'primeAuthorized');
         if (inputState) await call(harness, 'setGuard', 'inputState', inputState);
         if (operatorBytes) await call(harness, 'operator', operatorBytes);
+        // The states below are what must not veto. Bytes still in flight are a different thing.
+        if (typeof harness.settleOperatorInput === 'function') await harness.settleOperatorInput();
         await call(harness, 'attemptAutomaticClear');
         await call(harness, 'flushControl');
         await fireEnterIfDeferred(harness);

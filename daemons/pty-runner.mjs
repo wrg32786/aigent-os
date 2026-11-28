@@ -100,6 +100,24 @@ export const DEFAULT_CONTROL_ENTER_DELAY_MS = 400;
 // shortcut: a draft of more than about 40 rows and line breaks keeps its head and still meets the
 // control text; wipe in several spaced writes if that is ever seen.
 export const COMPOSER_KILL_LINE = '\u0015'.repeat(40);
+// THE WIPE IS KEYS ONLY WHEN THE HOST READS IT APART FROM THE OPERATOR'S OWN BYTES. That room is 18
+// bytes. A draft the operator pastes arrives as one write, and when the presses follow before the
+// host has read it, one read holds the paste, the presses and the control text: over the paste
+// limit, so no press is a key and '/clear' lands behind the draft, which the Enter then sends as a
+// prompt. So a clear is not prepared until the operator's last byte is this old AND the host has put
+// out something after it. The runner cannot see what the host has read: any output counts, a status
+// repaint too, so that is a sign the host is running and not proof it read the byte. The age is the
+// other half.
+// Measured 2026-11-28 on Claude Code 2.1.332, a three-line draft sent as one write, six runs each:
+// the wipe at once left the draft and glued the control text in 4; after 300 ms in 0; after 1 s in
+// 1 (cause not found); after the host drew and went quiet for 300 ms in 0.
+export const OPERATOR_SETTLE_MS = 1_000;
+// A byte that draws nothing (an arrow key at the end of the text) never gives that sign.
+export const OPERATOR_SETTLE_UNDRAWN_MS = 3_000;
+// An operator who keeps typing must not park an acknowledged clear: once one cycle has waited this
+// long in all, its clear is prepared as it was before this wait existed, on that tick and on every
+// later one. Only time this wait itself held the clear counts: see _operatorSettleProblem.
+export const OPERATOR_SETTLE_MAX_WAIT_MS = 15_000;
 // The transport reaches 'checkpoint-requested' and then waits for a capsule to
 // exist. Nothing was ever asking the seat to write one: tick() returns
 // action:'request-checkpoint' (auto-clear-transport.mjs:1019) and this file had
@@ -2600,6 +2618,10 @@ export class ManagedPtyRunner {
     this.tickHandle = null;
     this.commitHandle = null;
     this.watchdogHandle = null;
+    // When the operator's last byte went to the child, and the output count then (OPERATOR_SETTLE_MS).
+    this.lastOperatorWrite = null;
+    // How long the settle wait has held the clear of one cycle (OPERATOR_SETTLE_MAX_WAIT_MS).
+    this.operatorSettleWait = { cycle: null, waitedMs: 0, lastRefusedAt: null };
     this.dataSubscription = null;
     this.exitSubscription = null;
     this.stdinWasRaw = null;
@@ -2629,7 +2651,51 @@ export class ManagedPtyRunner {
 
   _writeOperator(data) {
     this._event('operator-write', asText(data));
-    return this.pty.write(data);
+    const written = this.pty.write(data);
+    // After the write, and only for bytes: a write that threw, or an empty chunk, gave the child
+    // nothing to read.
+    if (data.length > 0) {
+      this.lastOperatorWrite = { at: this.now().getTime(), generation: this.output.generation };
+    }
+    return written;
+  }
+
+  // null when the clear of this cycle may be prepared: the operator's last bytes have settled
+  // (OPERATOR_SETTLE_MS), or the cycle has used up its wait (OPERATOR_SETTLE_MAX_WAIT_MS).
+  //
+  // THE WAIT BELONGS TO ONE CYCLE AND IS COUNTED, NOT TIMED FROM A START. A start time fails twice.
+  // Kept until the wait ends, it is stale when the check was not asked for a while (an earlier gate
+  // refused, the cycle was replaced), and the next fresh paste finds "15 s waited" and is not waited
+  // for at all. Dropped when the bound is reached, the bound starts again if a later gate refuses on
+  // that tick. So: each refusal adds the time since the last refusal, a step of OPERATOR_SETTLE_MS at
+  // the most, which is what keeps time this wait did not hold the clear out of the count; the count
+  // is kept for the cycle, so a bound once reached stays reached; another cycle starts from nothing.
+  _operatorSettleProblem(cycleId = null) {
+    const wait = this.operatorSettleWait;
+    if (wait.cycle !== cycleId) {
+      wait.cycle = cycleId;
+      wait.waitedMs = 0;
+      wait.lastRefusedAt = null;
+    }
+    const last = this.lastOperatorWrite;
+    const now = this.now().getTime();
+    const age = last === null ? Infinity : now - last.at;
+    const drawn = last !== null && this.output.generation !== last.generation;
+    // A clock that stepped back gives a negative age: no reading, so no wait.
+    if (age < 0 || age >= (drawn ? OPERATOR_SETTLE_MS : OPERATOR_SETTLE_UNDRAWN_MS)) {
+      wait.lastRefusedAt = null;
+      return null;
+    }
+    if (wait.lastRefusedAt !== null) {
+      wait.waitedMs += Math.min(Math.max(now - wait.lastRefusedAt, 0), OPERATOR_SETTLE_MS);
+    }
+    wait.lastRefusedAt = now;
+    if (wait.waitedMs >= OPERATOR_SETTLE_MAX_WAIT_MS) return null;
+    return {
+      ready: false,
+      code: 'runner-operator-input-unsettled',
+      detail: { age_ms: age, drawn_since: drawn, waited_ms: wait.waitedMs },
+    };
   }
 
   _writeControl() {
@@ -6724,6 +6790,14 @@ export class ManagedPtyRunner {
     const clearReadiness = this._automaticWriteReadiness('clear-submission');
     if (!clearReadiness.ready) {
       this._automaticWriteHeld('clear-submission', clearReadiness);
+      this._noteSubmissionRefusal(this.lastReason.code, this.lastReason.detail);
+      return { status: 'refused', ...this.lastReason };
+    }
+    // The same cheap refusal, for the same reason it sits here: nothing is spent yet. It ends by
+    // itself (OPERATOR_SETTLE_MAX_WAIT_MS), so it is a wait and never a veto on an acknowledged clear.
+    const unsettled = this._operatorSettleProblem(coreResult?.state?.cycle_id ?? null);
+    if (unsettled) {
+      this._automaticWriteHeld('clear-submission', unsettled);
       this._noteSubmissionRefusal(this.lastReason.code, this.lastReason.detail);
       return { status: 'refused', ...this.lastReason };
     }
