@@ -9,7 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { nudgeFor, NUDGE_AFTER_MS, NUDGE_FILE } from '../capsule-nudge.mjs';
+import { nudgeFor, ackNoticeFor, NUDGE_AFTER_MS, NUDGE_FILE, LIVE_MS, CLEAR_IN_HAND_MS, ACK_LINE, ACK_NOTICE_FILE, ACK_NOTICE_QUIET_MS } from '../capsule-nudge.mjs';
 import * as core from '../auto-clear-transport.mjs';
 
 const HOOK = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'capsule-nudge.mjs');
@@ -320,6 +320,160 @@ test('the hook process prints the Stop block shape', () => {
     const again = spawnSync(process.execPath, [HOOK], { input: JSON.stringify({ ...stopPayload, stop_hook_active: true }), encoding: 'utf8', env: { ...process.env, ...f.env } });
     assert.equal(again.stdout, '', 'the continuation is not blocked again: the cycle is claimed');
   } finally { f.done(); }
+});
+
+// 2026-11-21: a stray "/" plus Enter ran the capsule verb at 57%; the seat said the line and sat there.
+// 2026-11-22: a seat whose runner had turned its refresh off said the line twice and waited both times.
+const ackStop = (over = {}) => ({ ...stopPayload, last_assistant_message: `Capsule written and synced.\n\n${ACK_LINE}\n`, ...over });
+const touchCycle = (f, ms) => fs.utimesSync(path.join(f.runtime, 'auto-clear-cycle.json'), new Date(ms), new Date(ms));
+
+test('the ack outside a cycle: an idle cycle gets one notice, and the line said again is not blocked again', () => {
+  assert.equal(ACK_LINE, core.CAPSULE_ACK_LITERAL, 'the hook and the runner mean the same line');
+  const f = fixture({ state: 'idle', cycle_id: null, session_id: SESSION });
+  try {
+    // Idle is no cycle, however fresh the file and whatever else it carries (a mutant that read a fresh
+    // idle file as a cycle in hand stayed green: review of 816a7f25). The second shape, an idle record
+    // that still names a cycle id, is the one that mutant gets wrong.
+    f.writeCycle({ state: 'idle', cycle_id: null, session_id: 'fresh-idle' });
+    touchCycle(f, T0);
+    assert.match(ackNoticeFor({ payload: ackStop({ session_id: 'fresh-idle' }), env: f.env, now: () => T0 }), /No refresh cycle is open/);
+    f.writeCycle({ state: 'idle', cycle_id: 'cyc-left-over', session_id: 'idle-with-id' });
+    touchCycle(f, T0);
+    assert.match(ackNoticeFor({ payload: ackStop({ session_id: 'idle-with-id' }), env: f.env, now: () => T0 }), /No refresh cycle is open/);
+    f.writeCycle({ state: 'idle', cycle_id: null, session_id: SESSION });
+    touchCycle(f, T0 - 3 * 60 * 60_000);   // an idle cycle file may be hours old: that is not "nobody ticks"
+    const text = ackNoticeFor({ payload: ackStop(), env: f.env, now: () => T0 });
+    assert.match(text, /No refresh cycle is open for this session/);
+    // The hook cannot know who asked for the capsule, so the text covers both (review of 126c242b): a
+    // seat the operator just put down must not be restarted by "carry on".
+    assert.match(text, /Say in one line that the session was not cleared, and that the operator can type \/clear and then resume/);
+    assert.match(text, /if the operator asked for this capsule, stop there and wait for them/);
+    assert.match(text, /If nobody asked for it and you parked work to write it, carry on with that work/);
+    assert.ok(text.indexOf('stop there') < text.indexOf('carry on'), 'the deliberate capsule comes first');
+    assert.match(text, /Do not say the ready-for-clear line again/);
+    const marker = JSON.parse(fs.readFileSync(path.join(f.runtime, ACK_NOTICE_FILE), 'utf8'));
+    assert.deepEqual(marker, { session_id: SESSION, at: new Date(T0).toISOString(), cycle_state: 'idle' });
+    assert.equal(ackNoticeFor({ payload: ackStop(), env: f.env, now: () => T0 + 30_000 }), null, 'the line said again is not held in a loop');
+    assert.equal(ackNoticeFor({ payload: ackStop(), env: f.env, now: () => T0 + ACK_NOTICE_QUIET_MS - 1 }), null);
+    assert.ok(ackNoticeFor({ payload: ackStop(), env: f.env, now: () => T0 + ACK_NOTICE_QUIET_MS }), 'a later capsule is told again');
+    assert.ok(ackNoticeFor({ payload: ackStop({ session_id: 'after-a-clear' }), env: f.env, now: () => T0 + ACK_NOTICE_QUIET_MS + 1 }),
+      'another session is its own count (and the old cycle file names the old session: no cycle of this one)');
+  } finally { f.done(); }
+});
+
+test('the ack inside a cycle the runner has in hand is the runner\'s to answer: no notice', async () => {
+  // While it waits for the line the runner rewrites the file each tick; once it has taken the line it
+  // writes at the transition only, and its clear is bounded by the 300 s watchdog.
+  for (const [state, bound] of [
+    ['pressure', LIVE_MS], ['checkpoint-requested', LIVE_MS], ['HOLD:checkpoint-transcript-short', LIVE_MS],
+    ['checkpoint-confirmed', CLEAR_IN_HAND_MS], ['clear-submitted', CLEAR_IN_HAND_MS],
+  ]) {
+    const f = fixture(waiting({ state }));
+    try {
+      touchCycle(f, T0 - bound);
+      assert.equal(ackNoticeFor({ payload: ackStop(), env: f.env, now: () => T0 }), null, `${state}, written ${bound} ms ago`);
+      assert.equal(fs.existsSync(path.join(f.runtime, ACK_NOTICE_FILE)), false, 'and nothing is recorded');
+      // A second turn that ends on the line while the clear is in flight (a teammate's wake, 2026-11-19)
+      // is not told to carry on: red on 126c242b for the two states that are written once.
+      touchCycle(f, T0 - Math.min(bound, LIVE_MS + 30_000));
+      if (bound === CLEAR_IN_HAND_MS) assert.equal(ackNoticeFor({ payload: ackStop(), env: f.env, now: () => T0 }), null, `${state}, 150 s after the runner took the line`);
+      touchCycle(f, T0 - bound - 1);
+      const late = ackNoticeFor({ payload: ackStop(), env: f.env, now: () => T0 });
+      if (bound === LIVE_MS) {
+        // A waiting state is rewritten each tick, so one that stopped means the runner is gone.
+        assert.match(late, /No refresh cycle is open/, `${state}: nobody ticks it`);
+      } else {
+        // A taken line that has not moved is an OPEN cycle whose clear may still land (the runner holds it
+        // while the operator leaves text in the prompt box, then types the clear): never "no cycle",
+        // never "carry on". Red on 816a7f25.
+        assert.match(late, new RegExp(`A refresh cycle is open for this session \\(state ${state}\\) and has not moved for 6 min`), state);
+        assert.match(late, /no clear has landed, and one may still land/);
+        assert.match(late, /Say that in one line to the operator \(they can type \/clear and then resume to finish it by hand\)/);
+        assert.match(late, /Start nothing a clear would lose, and wait for the operator/);
+        assert.doesNotMatch(late, /No refresh cycle is open|carry on/);
+      }
+      // Another session's cycle, however live, is not this session's (a mutant that dropped the session
+      // check stayed green: review of 816a7f25).
+      touchCycle(f, T0);
+      assert.match(ackNoticeFor({ payload: ackStop({ session_id: 'another-session' }), env: f.env, now: () => T0 }), /No refresh cycle is open/, `${state} belongs to another session`);
+    } finally { f.done(); }
+  }
+  const { DEFAULT_CLEAR_VERIFY_TTL_MS } = await import('../pty-runner.mjs');
+  assert.ok(Number.isFinite(DEFAULT_CLEAR_VERIFY_TTL_MS) && CLEAR_IN_HAND_MS > DEFAULT_CLEAR_VERIFY_TTL_MS, 'longer than the runner\'s own clear watchdog');
+});
+
+test('the ack with a stalled cycle, or no cycle file at all, gets its notice', () => {
+  const stale = fixture(waiting({ state: 'clear-submitted' }));
+  try {
+    touchCycle(stale, T0 - 100 * 60_000);   // 2026-11-22: the runner turned itself off at clear-submitted; the next capsule came 100 min later
+    const text = ackNoticeFor({ payload: ackStop(), env: stale.env, now: () => T0 });
+    assert.match(text, /A refresh cycle is open for this session \(state clear-submitted\) and has not moved for 100 min/);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(stale.runtime, ACK_NOTICE_FILE), 'utf8')).cycle_state, 'clear-submitted');
+    assert.equal(ackNoticeFor({ payload: ackStop(), env: stale.env, now: () => T0 + 60_000 }), null, 'once in the quiet time, like the other notice');
+  } finally { stale.done(); }
+  const odd = fixture(waiting({ state: 'HOLD:clear-ambiguous"; rm -rf' }));
+  try {
+    touchCycle(odd, T0 - 30 * 60_000);
+    assert.match(ackNoticeFor({ payload: ackStop(), env: odd.env, now: () => T0 }), /\(state unknown\)/, 'a state that is not a plain name is not echoed');
+  } finally { odd.done(); }
+  const none = fixture(null);
+  try {
+    assert.match(ackNoticeFor({ payload: ackStop(), env: none.env, now: () => T0 }), /No refresh cycle is open/);
+  } finally { none.done(); }
+});
+
+test('no ack notice: not the last line, quoted in a sentence, another hook event, a subagent, the kill switch', () => {
+  const f = fixture({ state: 'idle', cycle_id: null, session_id: SESSION });
+  try {
+    const at = { env: f.env, now: () => T0 };
+    assert.equal(ackNoticeFor({ payload: ackStop({ last_assistant_message: `${ACK_LINE}\nOne more thing.` }), ...at }), null, 'not the last line');
+    assert.equal(ackNoticeFor({ payload: ackStop({ last_assistant_message: `I will end on "${ACK_LINE}" when the sync is green.` }), ...at }), null, 'quoted');
+    assert.equal(ackNoticeFor({ payload: ackStop({ last_assistant_message: undefined }), ...at }), null, 'no message in the payload');
+    assert.equal(ackNoticeFor({ payload: ackStop({ hook_event_name: 'PostToolUse' }), ...at }), null);
+    assert.equal(ackNoticeFor({ payload: ackStop({ agent_id: 'agent-1' }), ...at }), null);
+    assert.equal(ackNoticeFor({ payload: ackStop(), env: { ...f.env, AIGENT_CAPSULE_NUDGE: 'off' }, now: () => T0 }), null);
+    assert.equal(fs.existsSync(path.join(f.runtime, ACK_NOTICE_FILE)), false, 'none of these recorded anything');
+    assert.ok(ackNoticeFor({ payload: ackStop({ last_assistant_message: `  ${ACK_LINE}  \r\n\r\n` }), ...at }), 'trailing space and blank lines do not hide the line');
+  } finally { f.done(); }
+});
+
+test('the hook process prints the ack notice as a Stop block; the nudge and the notice never both apply', () => {
+  const f = fixture({ state: 'idle', cycle_id: null, session_id: SESSION });
+  try {
+    const run = (p) => spawnSync(process.execPath, [HOOK], { input: JSON.stringify(p), encoding: 'utf8', env: { ...process.env, ...f.env } });
+    const out = JSON.parse(run(ackStop()).stdout);
+    assert.equal(out.decision, 'block');
+    assert.match(out.reason, /No refresh cycle is open/);
+    assert.equal(run(ackStop({ stop_hook_active: true })).stdout, '', 'the continuation is not blocked again');
+    assert.equal(run(stopPayload).stdout, '', 'an ordinary turn end prints nothing');
+  } finally { f.done(); }
+  // The two questions exclude each other by construction, so the order they are asked in decides nothing
+  // (review of 816a7f25: a swapped order stayed green, and the old title claimed an order). A cycle the
+  // nudge speaks for is live and waiting, which is exactly when the notice is silent; a cycle the notice
+  // speaks for is idle, stalled or unticked, which is exactly when the nudge is silent.
+  for (const [cycle, ageMs, nudges] of [
+    [waiting({ state: 'pressure' }), 0, true],
+    [waiting({ state: 'checkpoint-requested' }), 0, true],
+    [waiting({ state: 'pressure' }), LIVE_MS + 1, false],
+    [waiting({ state: 'clear-submitted' }), CLEAR_IN_HAND_MS + 1, false],
+    [{ state: 'idle', cycle_id: null, session_id: SESSION }, 0, false],
+  ]) {
+    const a = fixture(cycle);
+    const b = fixture(cycle);
+    try {
+      touchCycle(a, T0 - ageMs);
+      touchCycle(b, T0 - ageMs);
+      const nudge = nudgeFor({ payload: ackStop(), env: a.env, now: () => T0 });
+      const notice = ackNoticeFor({ payload: ackStop(), env: b.env, now: () => T0 });
+      assert.equal(nudge !== null, nudges, `${cycle.state} aged ${ageMs} ms: nudge`);
+      assert.equal(notice !== null, !nudges, `${cycle.state} aged ${ageMs} ms: notice`);
+    } finally { a.done(); b.done(); }
+  }
+  const live = fixture(waiting({ state: 'pressure' }));
+  try {
+    const r = spawnSync(process.execPath, [HOOK], { input: JSON.stringify(ackStop()), encoding: 'utf8', env: { ...process.env, ...live.env } });
+    assert.match(JSON.parse(r.stdout).reason, /context-capsule skill/, 'the process prints whichever one applies');
+  } finally { live.done(); }
 });
 
 test('the template wires the hook on Stop, within the hook budget', () => {

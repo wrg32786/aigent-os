@@ -30,6 +30,20 @@
 // transcript end at the ask, and the runner opens its ack window there instead of typing the
 // request (pty-runner.mjs _nudgeDeliveredFor): one capsule per cycle, whoever asked.
 //
+// THE ACK OUTSIDE A CYCLE (2026-11-21 and 11-22). The capsule verb ends "say the ready-for-clear line,
+// then stop until the clear". The runner answers that line only inside a cycle it opened. A capsule run
+// with no cycle open (a stray "/" plus Enter ran the verb at 57%; a seat whose runner had turned its
+// refresh off said the line twice) left the seat stopped on the line with no clear coming and nothing
+// to tell it so; the operator found it by looking. The Stop leg now says so, once: when the turn ends
+// on that line and no live cycle of this session is waiting for it, the stop is blocked with a notice
+// that covers both ways the capsule came about: the operator asked for it (say it was not cleared, and
+// stop there), or nobody did (carry on). The hook cannot know which. One notice per session in
+// ACK_NOTICE_QUIET_MS, so a seat that says the line again is not held in a loop.
+// A cycle the runner has taken the line for, and then not moved, is a third case and gets its own text:
+// it is open, and its clear may still land (the runner holds a taken line for as long as the operator
+// leaves text in the prompt box, then types the clear). That seat is told to say so and start nothing
+// a clear would lose; it is never told that no cycle is open (review of 816a7f25).
+//
 // Never fails the tool call or the stop: any error, any unexpected shape, prints nothing.
 // AIGENT_CAPSULE_NUDGE=0 (or off, false, no) turns it off.
 //
@@ -64,6 +78,15 @@ export const LIVE_MS = 120_000;
 // The skill the text names: the runner types the same command (pty-runner.mjs CAPSULE_REQUEST_TEXT).
 export const CAPSULE_SKILL = 'context-capsule';
 const OFF = new Set(['0', 'off', 'false', 'no']);
+// The line the capsule verb ends on (pty-runner.mjs CAPSULE_ACK_LITERAL; the test holds the two equal).
+export const ACK_LINE = 'Capsule Complete, Ready For Clear';
+export const ACK_NOTICE_FILE = 'capsule-ack-notice.json';
+export const ACK_NOTICE_QUIET_MS = 10 * 60_000;
+// Once the runner has taken the line (checkpoint-confirmed, clear-submitted) the cycle file is written at
+// the transition and not again, so LIVE_MS does not apply. Its clear round trip is bounded by the
+// runner's 300 s watchdog (pty-runner.mjs DEFAULT_CLEAR_VERIFY_TTL_MS), after which it turns its refresh
+// off: a minute past that the cycle has stalled. Stalled is not gone: see the header.
+export const CLEAR_IN_HAND_MS = 6 * 60_000;
 
 const WAITING = (state) => state === 'checkpoint-requested' || (typeof state === 'string' && state.startsWith('HOLD:checkpoint-'));
 // At a turn end the cycle may be seconds old, still in `pressure`: that is the moment to ask.
@@ -155,6 +178,67 @@ export function nudgeFor({ payload, env = process.env, fsImpl = fs, now = () => 
   return text;
 }
 
+/**
+ * The Stop leg's second question: the turn ended on the ready-for-clear line; is a clear coming?
+ * Returns the notice text, or null. Same purity as nudgeFor.
+ */
+export function ackNoticeFor({ payload, env = process.env, fsImpl = fs, now = () => Date.now() } = {}) {
+  if (OFF.has(String(env.AIGENT_CAPSULE_NUDGE ?? '').trim().toLowerCase())) return null;
+  if (!payload || payload.hook_event_name !== 'Stop') return null;
+  const sessionId = typeof payload.session_id === 'string' ? payload.session_id : null;
+  if (!sessionId) return null;
+  if (typeof payload.agent_id === 'string' && payload.agent_id.length > 0) return null;
+  const said = typeof payload.last_assistant_message === 'string' ? payload.last_assistant_message : '';
+  const lines = said.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+  if (lines[lines.length - 1] !== ACK_LINE) return null;
+  const memRoot = hookMemRoot(payload, env);
+  if (!memRoot) return null;
+  const runtime = path.join(memRoot, 'runtime');
+  // A clear is coming only when a cycle of THIS session is open and its runner still has it in hand:
+  // ticked within LIVE_MS while it waits for the line (those states are rewritten each tick), or within
+  // CLEAR_IN_HAND_MS once the line was taken. Idle, another session's cycle, no cycle file, or a cycle
+  // nobody has in hand: no clear.
+  const cycleFile = path.join(runtime, 'auto-clear-cycle.json');
+  const cycle = readJson(cycleFile, fsImpl);
+  let mtime = null;
+  try { mtime = fsImpl.statSync(cycleFile).mtimeMs; } catch { /* no cycle file */ }
+  const open = cycle && cycle.session_id === sessionId && typeof cycle.cycle_id === 'string'
+    && typeof cycle.state === 'string' && cycle.state !== 'idle';
+  const waitingForLine = open && WAITING_AT_STOP(cycle.state);
+  const age = mtime === null ? Infinity : now() - mtime;
+  if (open && age <= (waitingForLine ? LIVE_MS : CLEAR_IN_HAND_MS)) return null;
+  // A waiting state that stopped being rewritten means the runner is gone: no cycle. An in-hand state is
+  // written once, so its age says only that the clear has not landed yet.
+  const stalled = open && !waitingForLine;
+  const marker = path.join(runtime, ACK_NOTICE_FILE);
+  const last = readJson(marker, fsImpl);
+  const lastAt = last && last.session_id === sessionId ? Date.parse(last.at) : NaN;
+  if (Number.isFinite(lastAt) && now() - lastAt < ACK_NOTICE_QUIET_MS) return null;
+  const tmp = `${marker}.${process.pid}.tmp`;
+  try {
+    fsImpl.writeFileSync(tmp, JSON.stringify({ session_id: sessionId, at: new Date(now()).toISOString(), cycle_state: cycle?.state ?? null }));
+    fsImpl.renameSync(tmp, marker);
+  } catch {
+    try { fsImpl.unlinkSync(tmp); } catch { /* nothing to clean */ }
+    return null;   // unrecorded: say nothing, or a seat that repeats the line would be blocked every time
+  }
+  if (stalled) {
+    const state = /^[A-Za-z:_-]{1,60}$/.test(cycle.state) ? cycle.state : 'unknown';
+    const minutes = Number.isFinite(age) ? Math.max(1, Math.round(age / 60_000)) : null;
+    return `[aigent auto-refresh] A refresh cycle is open for this session (state ${state}) and has not moved`
+      + `${minutes === null ? '' : ` for ${minutes} min`}: the runner took the ready-for-clear line, no clear has `
+      + 'landed, and one may still land. Say that in one line to the operator (they can type /clear and then '
+      + 'resume to finish it by hand). Start nothing a clear would lose, and wait for the operator. Do not say '
+      + 'the ready-for-clear line again.';
+  }
+  return '[aigent auto-refresh] No refresh cycle is open for this session, so the runner will not clear it: '
+    + 'the ready-for-clear line is answered only inside a cycle the runner opened. Your capsule is saved. '
+    + 'Say in one line that the session was not cleared, and that the operator can type /clear and then '
+    + 'resume to clear it. Then: if the operator asked for this capsule, stop there and wait for them. If '
+    + 'nobody asked for it and you parked work to write it, carry on with that work. Do not say the '
+    + 'ready-for-clear line again.';
+}
+
 function main() {
   let raw = '';
   process.stdin.setEncoding('utf8');
@@ -162,7 +246,7 @@ function main() {
   process.stdin.on('end', () => {
     let text = null;
     let payload = null;
-    try { payload = JSON.parse(raw); text = nudgeFor({ payload }); } catch { text = null; }
+    try { payload = JSON.parse(raw); text = nudgeFor({ payload }) ?? ackNoticeFor({ payload }); } catch { text = null; }
     if (text && payload?.hook_event_name === 'Stop') {
       // A Stop hook's block keeps the turn going with `reason` as the next instruction.
       process.stdout.write(JSON.stringify({ decision: 'block', reason: text }));
