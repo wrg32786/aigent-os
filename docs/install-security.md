@@ -183,9 +183,9 @@ Tagged releases are not a substitute for signed provenance; consult `SECURITY.md
 
 ### Checksum-pinned install
 
-`INSTALL.md`'s one-line bootstrap (`curl | sh` / `irm | iex`) always fetches whatever `tools.theaigent.xyz` currently serves and executes it immediately -- convenient, but a compromise of that domain, its DNS, or a MITM position between you and it would run arbitrary code before any check in the fetched script itself has a chance to fire.
+`INSTALL.md`'s one-line bootstrap (`curl | sh` / `irm | iex`) always fetches whatever `tools.theaigent.co` currently serves and executes it immediately -- convenient, but a compromise of that domain, its DNS, or a MITM position between you and it would run arbitrary code before any check in the fetched script itself has a chance to fire.
 
-The checksum-pinned variant instead fetches both the bootstrap script AND its checksum from `raw.githubusercontent.com` at a commit you pick -- a different domain and TLS chain than `tools.theaigent.xyz` -- and verifies the download before running anything.
+The checksum-pinned variant instead fetches both the bootstrap script AND its checksum from `raw.githubusercontent.com` at a commit you pick -- a different domain and TLS chain than `tools.theaigent.co` -- and verifies the download before running anything.
 
 Pick a commit that contains `scripts/web-install.sh.sha256`: the latest commit from [the commit history](https://github.com/wrg32786/aigent-os/commits/master), or a tagged release from [the tags page](https://github.com/wrg32786/aigent-os/tags) -- older tags predate this file, so confirm the tag you pick actually includes it (`git ls-tree -r <tag> --name-only | grep web-install.sh.sha256` against a local clone, or browse the tag on GitHub).
 
@@ -208,7 +208,7 @@ if ($actual -ne $expected) { throw "checksum mismatch -- do not run this script"
 
 What this does and does not protect against:
 
-- **Protects against**: a compromise of `tools.theaigent.xyz`, its DNS, or a MITM position targeting that CDN specifically -- the executed bytes are verified against a checksum recorded in this repo's git history at a commit you chose, over a completely separate domain and trust chain.
+- **Protects against**: a compromise of `tools.theaigent.co`, its DNS, or a MITM position targeting that CDN specifically -- the executed bytes are verified against a checksum recorded in this repo's git history at a commit you chose, over a completely separate domain and trust chain.
 - **Does not protect against**: a compromise of the maintainer's GitHub account or of GitHub itself (the checksum and the script both ultimately come from this repo), or trusting a stale/malicious commit if you pin one you haven't reviewed. Cryptographic release signing is on the roadmap (see `SECURITY.md`); until then, pinning to a commit you can read the diff of is the strongest guarantee available.
 
 `scripts/web-install.sh.sha256` and `scripts/web-install.ps1.sha256` are regenerated with `bash scripts/gen-web-install-checksums.sh` whenever the corresponding script changes; `tests/test-web-install.sh` fails CI if they ever drift out of sync with the scripts they checksum.

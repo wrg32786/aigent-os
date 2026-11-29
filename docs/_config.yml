@@ -5,7 +5,6 @@ url: "https://wrg32786.github.io"
 baseurl: "/aigent-os"
 author: Will Gwyn
 social:
-  name: aigent-os
   links:
     - https://github.com/wrg32786/aigent-os
     - https://tools.theaigent.co/os
