@@ -32,6 +32,9 @@ import {
   automaticTextLiteralProblem,
   CLEAR_CONTROL_TEXT,
   COMPOSER_KILL_LINE,
+  OPERATOR_SETTLE_MS,
+  OPERATOR_SETTLE_UNDRAWN_MS,
+  OPERATOR_SETTLE_MAX_WAIT_MS,
   CONTROL_ENTER,
   DEFAULT_INPUT_HOLD_TTL_MS,
   HOLD_CLEAR_STALLED_AFTER_ACK,
@@ -1454,6 +1457,12 @@ class RunnerHarness {
     } else {
       this.semanticWrites.push(asBuffer(value));
     }
+  }
+
+  // The operator stopped typing long enough ago for the clear's settle wait (OPERATOR_SETTLE_MS): a
+  // test about what the composer HOLDS says so, because the wait is about bytes still in flight.
+  settleOperatorInput() {
+    this.fixture.clock.advance(OPERATOR_SETTLE_UNDRAWN_MS);
   }
 
   childOutput(value) {
@@ -3390,6 +3399,7 @@ test('T1 measured shape: the first valid ACK commits one clear despite later pri
       false,
       'red-specimen precondition: printable 1 remains tracked with no later Return',
     );
+    harness.settleOperatorInput();
     appendExactCapsuleAck(harness);
     harness.drive();
 
@@ -3423,6 +3433,7 @@ test('T2 arbitrary printable operator input before the ACK does not veto its cle
       assert.equal(Object.hasOwn(tracked, field), true, `status snapshot must retain ${field}`);
     }
 
+    harness.settleOperatorInput();
     appendExactCapsuleAck(harness);
     harness.drive();
 
@@ -4884,6 +4895,7 @@ test('L1 stale composer bytes are separated from clear by an unconditional kill-
     const staleComposerBytes = Buffer.from('stale-operator-draft');
     harness.primeAuthorized();
     harness.operator(staleComposerBytes);
+    harness.settleOperatorInput();
     harness.attemptAutomaticClear();
     harness.flushControl();
     harness.fireEnter();
@@ -11003,6 +11015,7 @@ test('GPT-U1b releasing each deferral resolves the disposition with exactly one 
       assert.equal(ackObservedCount(harness), 0, 'nothing has been accepted yet');
 
       // The fresh answer to the fresh request buys exactly one clear.
+      harness.settleOperatorInput();
       appendExactCapsuleAck(harness);
       driveUntil(harness, () => harness.runner.phase === 'prepared', 10);
       assert.equal(harness.runner.capsuleAck?.cycle_id, live);
@@ -12536,6 +12549,211 @@ dialogCase('D17 the clear: refused before a token is minted, so nothing has to b
   harness.attemptAutomaticClear();
   harness.flushControl();
   assert.equal(clearTextWrites(harness), 1, 'liveness: the held clear is not lost, only delayed');
+});
+
+// ─── THE CLEAR WAITS UNTIL THE HOST HAS READ WHAT THE OPERATOR TYPED ───────
+// The host reads a paste and the wipe that follows it at once as ONE paste: no press is a key, and the
+// control text lands behind the draft (see OPERATOR_SETTLE_MS).
+
+function killLineWrites(harness) {
+  return harness.pty.writes.filter((w) => w.equals(Buffer.from(COMPOSER_KILL_LINE))).length;
+}
+
+// 63 bytes, the length of a file path with a few words after it: with the wipe and the control text
+// behind it, well over what the host reads as keys.
+const PASTED_DRAFT = 'a draft pasted in one write, as long as a file path and remarks';
+
+// The interlock gate is the one gate between the settle wait and the token. A pending permission
+// check cannot stand in for it here: the readiness gate BEFORE the wait refuses on that first, and
+// the wait is never asked. So the gate's own acquisition is made to fail for one attempt, as it does
+// when another process holds it.
+function laterGateRefusesOnce(harness) {
+  harness.runner._holdInterlockGate = () => {
+    delete harness.runner._holdInterlockGate;
+    return { ok: false, code: 'interlock-gate-busy', detail: null };
+  };
+}
+
+// The operator types a key every 500 ms, the host draws it, and the clear is asked for each time:
+// by default until this cycle has used up its longest wait.
+function typeThroughTheLongestWait(harness, milliseconds = OPERATOR_SETTLE_MAX_WAIT_MS) {
+  for (let waited = 0; waited < milliseconds; waited += 500) {
+    harness.operator(Buffer.from('x'));
+    harness.childOutput('x');
+    assert.equal(harness.attemptAutomaticClear().code, 'runner-operator-input-unsettled',
+      `still waiting at ${waited} ms`);
+    harness.fixture.clock.advance(500);
+  }
+}
+
+dialogCase('S1 a paste the host has not drawn yet holds the clear, and the clear goes once it has', (harness) => {
+  harness.primeAuthorized();
+  harness.operator(Buffer.from(PASTED_DRAFT));
+
+  const result = harness.attemptAutomaticClear();
+  assert.equal(result.status, 'refused');
+  assert.equal(result.code, 'runner-operator-input-unsettled');
+  assert.equal(killLineWrites(harness), 0,
+    'FIRST RED: without the wait the 40 presses go out behind a paste the host has not read');
+  assert.equal(clearTextWrites(harness), 0);
+  assert.equal(harness.runner.phase, 'idle', 'no token, no hold, no watchdog');
+  assert.equal(harness.runner.inputHold, false, 'the operator keeps the keyboard while the clear waits');
+  assert.equal(clearIntentEventCount(harness), 0);
+  assert.notEqual(harness.runner.capsuleAck, null, 'the ack is not spent by the wait');
+  assert.deepEqual(heldAt(harness), ['clear-submission']);
+  assert.deepEqual(heldCodes(harness), ['runner-operator-input-unsettled']);
+  assert.equal(harness.runner.operatorSettleWait.cycle, harness.cycleId(),
+    'the wait is counted for the cycle whose acknowledgement this is');
+
+  // The host draws the paste. Drawn is not enough by itself: it must also be OPERATOR_SETTLE_MS old.
+  harness.childOutput(PASTED_DRAFT);
+  harness.fixture.clock.advance(OPERATOR_SETTLE_MS - 1);
+  assert.equal(harness.attemptAutomaticClear().code, 'runner-operator-input-unsettled');
+  harness.fixture.clock.advance(1);
+  harness.attemptAutomaticClear();
+  harness.flushControl();
+  assert.equal(killLineWrites(harness), 1);
+  assert.equal(clearTextWrites(harness), 1, 'liveness: the clear is delayed by the settle time, never lost');
+});
+
+dialogCase('S2 a byte the host never draws waits the longer time, then the clear goes', (harness) => {
+  harness.primeAuthorized();
+  harness.operator(Buffer.from('\u001b[C'));
+
+  harness.fixture.clock.advance(OPERATOR_SETTLE_MS);
+  assert.equal(harness.attemptAutomaticClear().code, 'runner-operator-input-unsettled',
+    'nothing drawn since the byte: the short time proves nothing');
+  harness.fixture.clock.advance(OPERATOR_SETTLE_UNDRAWN_MS - OPERATOR_SETTLE_MS - 1);
+  assert.equal(harness.attemptAutomaticClear().code, 'runner-operator-input-unsettled');
+  harness.fixture.clock.advance(1);
+  harness.attemptAutomaticClear();
+  harness.flushControl();
+  assert.equal(clearTextWrites(harness), 1);
+});
+
+dialogCase('S3 an operator who never stops typing does not park the clear', (harness) => {
+  harness.primeAuthorized();
+  let refused = 0;
+  for (let waited = 0; waited < OPERATOR_SETTLE_MAX_WAIT_MS; waited += 500) {
+    harness.operator(Buffer.from('x'));
+    harness.childOutput('x');
+    const result = harness.attemptAutomaticClear();
+    assert.equal(result.code, 'runner-operator-input-unsettled', `still waiting at ${waited} ms`);
+    refused += 1;
+    harness.fixture.clock.advance(500);
+  }
+  assert.equal(refused, OPERATOR_SETTLE_MAX_WAIT_MS / 500);
+  assert.equal(clearTextWrites(harness), 0);
+
+  harness.operator(Buffer.from('x'));
+  harness.attemptAutomaticClear();
+  harness.flushControl();
+  assert.equal(clearTextWrites(harness), 1,
+    'past the longest wait the clear is prepared as before, a keystroke old or not');
+  assert.equal(harness.events('automatic-write-held').length, 1, 'one held line for the whole wait, not one a tick');
+});
+
+dialogCase('S4 text the operator typed long ago does not delay the clear at all', (harness) => {
+  harness.primeAuthorized();
+  harness.operator(Buffer.from('a draft left in the box'));
+  harness.childOutput('a draft left in the box');
+  harness.fixture.clock.advance(OPERATOR_SETTLE_MS);
+
+  const result = harness.attemptAutomaticClear();
+  assert.notEqual(result.status, 'refused');
+  harness.flushControl();
+  assert.equal(killLineWrites(harness), 1, 'the draft is wiped, as before');
+  assert.equal(clearTextWrites(harness), 1);
+  assert.equal(heldCodes(harness).length, 0);
+});
+
+dialogCase('S5 a wait that ended because the bytes settled adds nothing to the next one', (harness) => {
+  harness.primeAuthorized();
+  harness.operator(Buffer.from('a'));
+  assert.equal(harness.runner._operatorSettleProblem()?.code, 'runner-operator-input-unsettled');
+  harness.fixture.clock.advance(OPERATOR_SETTLE_UNDRAWN_MS);
+  assert.equal(harness.runner._operatorSettleProblem(), null, 'the first wait ends');
+
+  harness.fixture.clock.advance(OPERATOR_SETTLE_MAX_WAIT_MS);
+  harness.operator(Buffer.from('b'));
+  assert.equal(harness.runner._operatorSettleProblem()?.detail?.waited_ms, 0,
+    'the time between the two waits is not time waited');
+});
+
+dialogCase('S6 a wait that began and was not asked about for a while does not excuse a fresh paste', (harness) => {
+  harness.primeAuthorized();
+  harness.operator(Buffer.from(PASTED_DRAFT));
+  assert.equal(harness.attemptAutomaticClear().code, 'runner-operator-input-unsettled');
+
+  // Longer than the longest wait with no attempt reaching the settle check: an earlier gate refused
+  // first, or the ticks were not coming.
+  harness.fixture.clock.advance(OPERATOR_SETTLE_MAX_WAIT_MS + 1_000);
+  harness.operator(Buffer.from(PASTED_DRAFT));
+  const result = harness.attemptAutomaticClear();
+  assert.equal(result.code, 'runner-operator-input-unsettled',
+    'RED on a8db2cd2: the stale start read as 16 s waited and the clear was prepared behind a paste 0 ms old');
+  assert.equal(result.detail?.readiness?.waited_ms, OPERATOR_SETTLE_MS,
+    'the gap counts as one step at the most');
+  assert.equal(killLineWrites(harness), 0);
+  assert.equal(clearTextWrites(harness), 0);
+});
+
+dialogCase('S7 a bound once reached stays reached when a later gate refuses on that tick', (harness) => {
+  harness.primeAuthorized();
+  typeThroughTheLongestWait(harness);
+
+  // The wait is used up, and on the same tick the gate AFTER it refuses.
+  laterGateRefusesOnce(harness);
+  harness.operator(Buffer.from('x'));
+  assert.equal(harness.attemptAutomaticClear().code, 'runner-interlock-not-ready',
+    'setup: the settle wait let the clear through and the later gate is the one refusing');
+
+  // That gate frees and the operator is still typing: the clear goes now.
+  harness.fixture.clock.advance(100);
+  harness.operator(Buffer.from('x'));
+  const result = harness.attemptAutomaticClear();
+  assert.equal(result.status, 'submission-prepared',
+    'RED on a8db2cd2: the start was dropped at the bound, so a second 15 s wait began here');
+});
+
+dialogCase('S8 the longest wait belongs to one cycle: the next cycle has its own', (harness) => {
+  harness.primeAuthorized();
+  for (let waited = 0; waited <= OPERATOR_SETTLE_MAX_WAIT_MS; waited += 500) {
+    harness.operator(Buffer.from('x'));
+    harness.runner._operatorSettleProblem('cycle-one');
+    harness.fixture.clock.advance(500);
+  }
+  harness.operator(Buffer.from('x'));
+  assert.equal(harness.runner._operatorSettleProblem('cycle-one'), null, 'setup: this cycle used up its wait');
+  assert.equal(harness.runner._operatorSettleProblem('cycle-two')?.detail?.waited_ms, 0,
+    'a bound reached in one cycle is not reached in the next');
+});
+
+dialogCase('S10 what a cycle has waited is kept when its bytes settle and a later gate refuses', (harness) => {
+  harness.primeAuthorized();
+  typeThroughTheLongestWait(harness, 10_000);
+
+  // The operator stops, the bytes settle, and the gate after the wait refuses that attempt.
+  laterGateRefusesOnce(harness);
+  harness.fixture.clock.advance(OPERATOR_SETTLE_MS);
+  assert.equal(harness.attemptAutomaticClear().code, 'runner-interlock-not-ready');
+
+  // Typing starts again: the cycle has 9.5 s behind it, not nothing.
+  harness.operator(Buffer.from('x'));
+  const result = harness.attemptAutomaticClear();
+  assert.equal(result.code, 'runner-operator-input-unsettled');
+  assert.equal(result.detail?.readiness?.waited_ms, 9_500,
+    'a count dropped here would make the bound one of each burst of typing, not of the cycle');
+});
+
+dialogCase('S9 a write that gave the child nothing starts no wait', (harness) => {
+  harness.primeAuthorized();
+  harness.runner._writeOperator(Buffer.alloc(0));
+  assert.equal(harness.runner._operatorSettleProblem(), null, 'an empty chunk');
+
+  harness.pty.failNextWriteChunk = Buffer.from('zz');
+  assert.throws(() => harness.runner._writeOperator(Buffer.from('zz')));
+  assert.equal(harness.runner._operatorSettleProblem(), null, 'a write that threw');
 });
 
 dialogCase('D18 the clear Enter: a dialog in the gap defers it and keeps /clear from being submitted blind', (harness) => {
