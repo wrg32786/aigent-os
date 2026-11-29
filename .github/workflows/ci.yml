@@ -165,6 +165,26 @@ jobs:
 
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      # The repository is public and a merge carries commit messages into its history. A session
+      # line or link names a private workspace. Only the commits a pull request adds are read:
+      # history from before this check holds such lines and is not rewritten. The range starts at
+      # the base branch's tip, not at the event's base sha: a branch that has taken the base branch
+      # in must not be failed for commits that are already there.
+      - name: No session line in a commit message
+        if: github.event_name == 'pull_request'
+        shell: bash
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          bad="$(git log -i -E --grep='Claude-Session:|claude\.ai/code/session' --format='%h %s' "origin/$GITHUB_BASE_REF..$HEAD_SHA")"
+          if [ -n "$bad" ]; then
+            printf 'SESSION LINE in the message of:\n%s\n' "$bad"
+            echo 'Write the commit message again without the Claude-Session line or the session link.'
+            exit 1
+          fi
       - name: Em-dash guard
         shell: bash
         run: |
