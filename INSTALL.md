@@ -39,14 +39,14 @@ if ($actual -ne $expected) { throw "checksum mismatch -- do not run this script"
 
 See [`docs/install-security.md`](docs/install-security.md#checksum-pinned-install) for exactly what this does and does not protect against.
 
-**Quick (convenience, unverified):** always runs whatever `tools.theaigent.xyz` currently serves, piped straight into your shell -- no checksum, no pin. Faster to type, but a compromise of that domain, its DNS, or a MITM position would run arbitrary code before any of the script's own checks fire.
+**Quick (convenience, unverified):** always runs whatever `tools.theaigent.co` currently serves, piped straight into your shell -- no checksum, no pin. Faster to type, but a compromise of that domain, its DNS, or a MITM position would run arbitrary code before any of the script's own checks fire.
 
 ```bash
-curl -fsSL https://tools.theaigent.xyz/os/install | sh
+curl -fsSL https://tools.theaigent.co/os/install | sh
 ```
 
 ```powershell
-irm https://tools.theaigent.xyz/os/install.ps1 | iex
+irm https://tools.theaigent.co/os/install.ps1 | iex
 ```
 
 Either variant clones aigent-OS to `~/aigent-os` and prints the next steps: `cd` into it, run `bash install.sh`, then open Claude Code there.

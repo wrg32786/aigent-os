@@ -1,7 +1,18 @@
 title: aigent-os
+tagline: "Claude Code harness and alternative to compaction"
 description: "Claude Code harness and alternative to context compaction: at 80% context it writes a verified capsule, runs /clear and resumes with persistent memory in git."
 url: "https://wrg32786.github.io"
 baseurl: "/aigent-os"
+author: Will Gwyn
+social:
+  links:
+    - https://github.com/wrg32786/aigent-os
+    - https://tools.theaigent.co/os
+defaults:
+  - scope:
+      path: ""
+    values:
+      image: https://raw.githubusercontent.com/wrg32786/aigent-os/master/assets/aigent-os-logo.png
 theme: jekyll-theme-minimal
 plugins:
   - jekyll-relative-links
