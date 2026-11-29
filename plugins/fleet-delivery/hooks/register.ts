@@ -6,7 +6,7 @@
 // Fences: never asUser (the model must read a delivery as the plugin's, not
 // the person's words); no $.permission or tool-approval calls; no network;
 // writes only the plugin's own state, the seat's log file (through
-// <log>.tmp), its admission tickets in state/admit/<seat>/, its native marker
+// a generation-specific temp file), its admission tickets in state/admit/<seat>/, its native marker
 // state/native/<seat>.json in the shared Room (0.4.0), and the moves of a Room file between inbox/<seat>/, claimed/<seat>/
 // (the claim) and processed/<seat>/ (delivered or dead); reads the
 // plugin's store once, for the 0.1.0 ledger import, then deletes that key. Host
@@ -29,6 +29,7 @@ import type { EngineInterface, PluginOptions, Register, Timer } from 'claude-cod
 import type { FleetDeliveryEntry } from '../types'
 
 const TICK_MS = 30_000
+const MAX_TICK_MS = 10 * TICK_MS
 const STALE_MS = 3 * TICK_MS
 // $.fs.read rejects files over 4 MiB; stat first so the reason is ours to say.
 const FS_READ_CAP = 4 * 1024 * 1024
@@ -122,7 +123,7 @@ type Config = {
 
 // Where one tick reads and writes: the install root (owner switch, job
 // script), its memory root (log, refresh cycle) and the seat.
-type Where = { root: string; memory: string; seat: string }
+type Where = { root: string; memory: string; seat: string; gen: number | undefined }
 
 // One log line.
 export type LogLine = { id: string; source: string; at: string; status: string; attempts?: number; detail?: string; pid?: string; gen?: number }
@@ -164,6 +165,17 @@ let jobScript: 'unchecked' | 'present' | 'absent' = 'unchecked'
 let timer: Timer | undefined
 let lastTickAt = 0
 let isTicking = false
+type Deadline = { start: number; until: number; retiring?: boolean }
+type Attempt = { id: string; attempts: number; sent: boolean; ticket?: string }
+let active: Deadline | undefined
+let attemptInFlight: Attempt | undefined
+const retiredClaims = new Map<number, { attempt: Attempt; detail: string }>()
+const pendingRows = new Set<LogLine>()
+let bootSequence = 0
+let retired = false
+const revokeTemps = new Set<string>()
+let writerTemp: string | undefined
+let checkedLegacyTemp = false
 // A repeating tick failure is logged once, and again after a good tick.
 let lastTickError: string | undefined
 let hasWarnedBareOwner = false
@@ -392,6 +404,12 @@ export function parseLog(text: string): LogLine[] | null {
 }
 
 async function readLog($: $, w: Where): Promise<Log> {
+  for (const temp of revokeTemps) {
+    checkGeneration(w.gen)
+    const failed = await runHost($, ['node', '-e', UNLINK, '--', temp])
+    if (failed) throw new Error(`log temp removal ${failed}`)
+    revokeTemps.delete(temp)
+  }
   try {
     if (!(await $.fs.exists(logPath(w)))) return { kind: 'missing' }
     // ponytail: whole-file read and rewrite; appendLog compacts it before it
@@ -441,28 +459,38 @@ async function runHost($: $, argv: string[], onSuccess?: (stdout: string) => voi
 // old module's tick paused across the reload can resume and take a newer
 // number. The engine cancels the old module's timer on reload, so it can take
 // it at most once, and the live module's next tick takes it back.
-async function claimGeneration($: $, reclaim = false): Promise<void> {
-  if (generation !== undefined && (!reclaim || (await $.state.get(GENERATION)).value === generation)) return
+async function claimGeneration($: $, reclaim: boolean | 'advance' = false): Promise<number> {
+  const previous = generation
+  if (previous !== undefined && !reclaim) return previous
+  if (previous !== undefined && reclaim === true && (await $.state.get(GENERATION)).value === previous) return previous
   for (let i = 0; i < CAS_TRIES; i++) {
     const held = await $.state.get(GENERATION)
     // Empty state (#136): this module keeps its number; a new one takes the
     // clock, so a reload after a wipe never shares the number it replaces.
-    const next = held.value !== undefined ? held.value + 1 : generation ?? (await $.clock.now())
+    const next = reclaim === 'advance'
+      ? Math.max(held.value ?? 0, previous ?? (await $.clock.now())) + 1
+      : held.value !== undefined ? Math.max(held.value + 1, previous ?? 0) : previous ?? (await $.clock.now())
+    checkGeneration(previous)
     if ((await $.state.set(GENERATION, next, { ifVersion: held.version })).isSet) {
-      generation = next
-      return
+      checkGeneration(previous)
+      if (reclaim !== 'advance') generation = next
+      return next
     }
   }
   throw new Error('generation contended')
 }
 
 class Superseded extends Error {}
+function checkGeneration(gen: number | undefined) {
+  if (gen !== generation) throw new Superseded('generation retired')
+}
 
 // Every session end, a /clear included, the host empties $.state while this
 // module lives on (#136). No value is no successor: this module takes its
 // generation back, so a submit that straddled the edge can still be recorded.
-async function assertCurrent($: $): Promise<void> {
+async function assertCurrent($: $, w: Where): Promise<void> {
   const held = (await $.state.get(GENERATION)).value
+  checkGeneration(w.gen)
   if (held === undefined) await claimGeneration($, true)
   else if (held !== generation) throw new Superseded('superseded by a reloaded module')
 }
@@ -492,9 +520,8 @@ async function isSpent($: $, w: Where, line: LogLine): Promise<boolean> {
   return (await exists($, inboxFile(w, file))) === false && (await exists($, claimedFile(w, file))) === false
 }
 
-// Appends lines to the log. The new text goes to <log>.tmp and is renamed
-// over the log, so a crash leaves the old log or the new one, never a
-// truncated one; a leftover .tmp is never read and is overwritten next time.
+// Each generation renames its own temp file over the log. A reader sees
+// either complete version. Retirement revokes a pending rename's source.
 // Once the text would pass ROTATE_CHARS it is rewritten compacted: one line
 // per id, the newest, minus Room ids whose inbox file is gone. The seed, every
 // job id and every Room id still in the inbox stay.
@@ -502,13 +529,15 @@ async function isSpent($: $, w: Where, line: LogLine): Promise<boolean> {
 // the log reads as ledger-unreadable and holds (README, Rotation).
 // Throws Superseded when a reloaded module took over, else Error on a failed
 // write.
-function appendLog($: $, w: Where, added: LogLine | LogLine[] | (() => Promise<LogLine[]>)): Promise<void> {
+function appendLog($: $, w: Where, added: LogLine | LogLine[] | ((log: Log) => Promise<LogLine[]>)): Promise<void> {
+  checkGeneration(w.gen)
   const run = logWrites.then(async () => {
     const log = await readLog($, w)
     if (log.kind === 'corrupt' || log.kind === 'unreadable') throw new Error(`log ${log.kind}`)
     // A function builds its lines now, after the read: what it reads from the
     // ledger is what the log gets, with nothing written in between.
-    const lines = typeof added === 'function' ? await added() : Array.isArray(added) ? added : [added]
+    const lines = typeof added === 'function' ? await added(log) : Array.isArray(added) ? added : [added]
+    if (!lines.length) return
     const text = log.kind === 'ok' ? log.text : ''
     const lead = text && !text.endsWith('\n') ? '\n' : ''
     let next = `${text}${lead}${lines.map(one => `${logLine(one)}\n`).join('')}`
@@ -518,9 +547,22 @@ function appendLog($: $, w: Where, added: LogLine | LogLine[] | (() => Promise<L
       for (const one of compactLog(log.lines)) if (!(canDrop && (await isSpent($, w, one)))) kept.push(one)
       next = [...kept, ...lines].map(one => `${logLine(one)}\n`).join('')
     }
-    await assertCurrent($)
-    await $.fs.write(`${logPath(w)}.tmp`, next)
-    const failed = await rename($, `${logPath(w)}.tmp`, logPath(w))
+    await assertCurrent($, w)
+    if (!checkedLegacyTemp) {
+      const legacy = `${logPath(w)}.tmp`
+      if (await exists($, legacy)) {
+        checkGeneration(w.gen)
+        await runHost($, ['node', '-e', UNLINK, '--', legacy])
+      }
+      checkedLegacyTemp = true
+    }
+    checkGeneration(w.gen)
+    const temp = writerTemp = `${logPath(w)}.tmp-${markerStamp}-${w.gen ?? 0}`
+    await $.fs.write(temp, next)
+    checkGeneration(w.gen)
+    const failed = await rename($, temp, logPath(w))
+    checkGeneration(w.gen)
+    writerTemp = undefined
     if (failed) throw new Error(`log rename ${failed}`)
   })
   logWrites = run.catch(() => {})
@@ -585,6 +627,7 @@ async function importStore($: $, w: Where, log: Log): Promise<Log> {
   }
   add.push(await marker())
   await appendLog($, w, add)
+  checkGeneration(w.gen)
   try {
     await $.store.delete(key)
   } catch (error) {
@@ -602,19 +645,23 @@ function warnStore($: $, reason: string): void {
   $.ui.log(`fleet-delivery: the 0.1.0 store key could not be deleted (${reason}); its ids are already in the log, so delivery goes on.`)
 }
 
-// The seat's ledger for this session: $.state if loaded, else the seat's log
-// read in full, newest line per id (the operator's seed line marks a
-// deliberate start). null: never seeded, and delivery holds while the inbox
-// has items.
+// A late CAS can succeed after a clear resets the host versions. Only a cache
+// seeded by this generation can skip merging the newest durable row per id.
 async function loadLedger($: $, w: Where, given: Log): Promise<Entries | null> {
   const held = await $.state.get(LEDGER)
   const loaded = held.value?.[w.seat]
-  if (loaded) return loaded
+  if (loaded && loaded.seed?.gen === w.gen) return loaded
   const log = await importStore($, w, given)
   if (log.kind !== 'ok' || !log.lines.some(line => line.id === 'seed')) return null
-  const entries: Entries = {}
-  for (const line of log.lines) {
-    if (line.status.startsWith('probe:') || line.id === IMPORT_MARKER) continue
+  const entries: Entries = { ...loaded }
+  for (const line of compactLog(log.lines)) {
+    if (line.status.startsWith('probe:') || line.id === IMPORT_MARKER || line.source === 'fleet-delivery') continue
+    const prior = loaded?.[line.id]
+    if (prior) {
+      const newer = Date.parse(line.at) > (Date.parse(prior.at) || 0)
+      const finalAtSameTime = line.at === prior.at && isFinal(line) && !isFinal(prior)
+      if (!newer && !finalAtSameTime) continue
+    }
     entries[line.id] = {
       status: line.status,
       at: line.at,
@@ -623,8 +670,13 @@ async function loadLedger($: $, w: Where, given: Log): Promise<Entries | null> {
       ...(typeof line.gen === 'number' ? { gen: line.gen } : {}),
     }
   }
-  await $.state.set(LEDGER, { ...(held.value ?? {}), [w.seat]: entries }, { ifVersion: held.version })
-  return (await $.state.get(LEDGER)).value?.[w.seat] ?? entries
+  entries.seed = { status: 'seed', at: entries.seed!.at, gen: w.gen }
+  checkGeneration(w.gen)
+  const saved = await $.state.set(LEDGER, { ...(held.value ?? {}), [w.seat]: entries }, { ifVersion: held.version })
+  if (saved.isSet) return entries
+  const latest = (await $.state.get(LEDGER)).value?.[w.seat]
+  if (latest && latest.seed?.gen === w.gen) return latest
+  throw new Error('ledger contended')
 }
 
 // First thing of every tick, command and session start: the module's start
@@ -633,17 +685,18 @@ async function begin($: $): Promise<void> {
   startedAt ??= await $.clock.now()
   if (ownerPid) return
   // One probe shared by every caller, so no tick or claim runs before the pid is known.
-  probing ??= (async () => {
+  const gen = generation
+  const probe = probing ??= (async () => {
     try {
       const ran = await $.process.run(['node', '-e', OWNER_PID], { timeoutMs: 20_000 })
       const pid = ran.stdout.trim()
       if (ran.exitCode !== 0 || !/^\d+$/.test(pid) || !Number.isSafeInteger(Number(pid)) || Number(pid) <= 0) return
       // The pid must read alive, or it was a transient shell: then no stamp and no release by pid.
       const check = await $.process.run(['node', '-e', PID_DEAD, '--', pid], { timeoutMs: 20_000 })
-      if (check.exitCode === 1) ownerPid = pid
+      if (check.exitCode === 1 && gen === generation) ownerPid = pid
     } catch {}
-  })().finally(() => { probing = undefined })
-  await probing
+  })()
+  try { await probe } finally { if (probing === probe) probing = undefined }
 }
 
 // A `submitting` claim whose process is gone settles nothing (issue #88): it
@@ -743,7 +796,7 @@ async function transition(
     const held = await $.state.get(LEDGER)
     const all = held.value ?? {}
     const entries = all[w.seat]
-    if (!entries) {
+    if (!entries || (entries.seed && entries.seed.gen !== w.gen)) {
       // The host emptied $.state (#136): the log has the ledger.
       if (!(await loadLedger($, w, await readLog($, w)))) throw new Error('ledger not loaded')
       continue
@@ -754,6 +807,7 @@ async function transition(
     const merged = { ...entries }
     if (next === undefined) delete merged[id]
     else merged[id] = next
+    checkGeneration(w.gen)
     if ((await $.state.set(LEDGER, { ...all, [w.seat]: merged }, { ifVersion: held.version })).isSet) return { prior }
   }
   throw new Error('ledger contended')
@@ -776,7 +830,7 @@ async function record(
   extra: { attempts?: number; pid?: string; gen?: number; detail?: string | ((prior: FleetDeliveryEntry | undefined) => string | undefined); persist?: boolean } = {},
   undo = false,
 ): Promise<{ prior: FleetDeliveryEntry | undefined } | null> {
-  await assertCurrent($)
+  await assertCurrent($, w)
   const at = await iso($)
   const stamp = { ...(extra.pid ? { pid: extra.pid } : {}), ...(extra.gen !== undefined ? { gen: extra.gen } : {}) }
   const landed = await transition($, w, item.id, entry =>
@@ -871,11 +925,13 @@ async function moveRoom(
 ): Promise<'moved' | 'admitted' | 'blocked' | 'failed' | 'absent'> {
   const file = item.source === 'room' && config.roomRoot ? roomFile(w, item.id) : null
   if (!file) return 'absent'
+  checkGeneration(w.gen)
   const claiming = from === inboxFile && to === claimedFile
   if (claiming) {
     // Decision and marking are one synchronous gated step: a turn that started or an
     // admission bound in the microtask gap after the tick's own check is seen here.
     const admitted = await serialized(() => {
+      checkGeneration(w.gen)
       if (!lifecycle && guarded(file)) return true
       tickOwned.add(file)
       claimsInFlight.add(file)
@@ -902,7 +958,9 @@ async function moveRoom(
     }
     // The destination is checked first, so a block spawns nothing; MOVE guards the race.
     if ((await exists($, to(w, file))) === true) return blocked()
+    checkGeneration(w.gen)
     const failed = await rename($, from(w, file), to(w, file), MOVE)
+    checkGeneration(w.gen)
     if (!failed) { landed = true; leftClaimed(); return 'moved' }
     const gone = (await exists($, from(w, file))) === false
     const there = (await exists($, to(w, file))) === true
@@ -915,7 +973,7 @@ async function moveRoom(
     if (!absent || noteAbsent) await say(absent ? `note: ${from(w, file)} is absent` : `note: move failed: ${failed}`)
     return absent ? 'absent' : 'failed'
   } finally {
-    if (claiming) {
+    if (claiming && w.gen === generation) {
       claimsInFlight.delete(file)
       if (landed) tickOwned.add(file)
       else tickOwned.delete(file)
@@ -961,6 +1019,7 @@ const admitFile = (w: Where, item: Pick<Item, 'id' | 'source'>, attempt: string)
 // Unknown submit outcomes retain their ticket until their own submit settles.
 async function removeAdmission($: $, w: Where, file: string, item?: Note['item'], entry?: Note['entry'], noteMissing = false): Promise<void> {
   let missing = false
+  checkGeneration(w.gen)
   const failed = await runHost($, ['node', '-e', UNLINK, '--', file], stdout => { missing = stdout === 'ENOENT' })
   if (!failed && !(missing && noteMissing)) return
   const detail = failed ? `note: admission removal failed: ${failed}` : 'note: admission ticket already gone'
@@ -984,12 +1043,14 @@ async function sweepAdmissions($: $, w: Where, entries: Entries | null): Promise
       // are never tickets; leave recent writers alone until the temporary-file cleanup fuse.
       const stat = await $.fs.stat(full).catch(() => null)
       if (stat && (await $.clock.now()) - stat.mtimeMs > ADMISSION_TEMP_FUSE_MS) {
+        checkGeneration(w.gen)
         const failed = await runHost($, ['node', '-e', UNLINK, '--', full])
         if (failed) $.ui.log(`fleet-delivery: admission temp removal failed: ${failed}`)
       }
       continue
     }
     if (file.startsWith('.probe-')) {
+      checkGeneration(w.gen)
       const failed = await runHost($, ['node', '-e', UNLINK, '--', full])
       if (failed) $.ui.log(`fleet-delivery: admission probe removal failed: ${failed}`)
       continue
@@ -1028,9 +1089,12 @@ async function sweepAdmissions($: $, w: Where, entries: Entries | null): Promise
 async function probeAdmission($: $, w: Where): Promise<void> {
   if (admissionFailure === undefined || !config.roomRoot || !ownerPid) return
   const file = `${admitDir(w)}/.probe-${ownerPid}`
+  checkGeneration(w.gen)
   const writeFailure = await runHost($, ['node', '-e', WRITE, '--', file, ''])
+  checkGeneration(w.gen)
   if (writeFailure) { admissionFailure = writeFailure; return }
   admissionFailure = undefined
+  checkGeneration(w.gen)
   const failed = await runHost($, ['node', '-e', UNLINK, '--', file])
   if (failed) $.ui.log(`fleet-delivery: admission probe removal failed: ${failed}`)
 }
@@ -1184,36 +1248,46 @@ async function jobItems($: $, w: Where): Promise<Item[]> {
 const retry = (kind: string, attempts: number) => (attempts >= RETRY_CAP ? `error:${kind}` : `deferred:${kind}`)
 
 // Resolves where this session delivers, or null with the reason shown.
-async function resolve($: $): Promise<{ w: Where } | { off: true; release?: Where } | { hold: string }> {
+async function resolve($: $, gen = generation): Promise<{ w: Where } | { off: true; release?: Where } | { hold: string }> {
   const root = await installRoot($)
   const seat = await seatName($)
   if (!root || !seat) return { off: true }
   if ((await owner($, root, seat)) !== 'mod') {
     // Not ours: the memory root (for the ledger) is only resolved if claimed/ still holds files.
-    if (!config.roomRoot || (await jsonNames($, roomDir({ root, memory: '', seat }, 'claimed'))).length === 0) return { off: true }
+    if (!config.roomRoot || (await jsonNames($, roomDir({ root, memory: '', seat, gen }, 'claimed'))).length === 0) return { off: true }
     const memory = await memoryRoot($, root)
-    return { off: true, ...(memory ? { release: { root, memory, seat } } : {}) }
+    return { off: true, ...(memory ? { release: { root, memory, seat, gen } } : {}) }
   }
   const memory = await memoryRoot($, root)
-  return memory ? { w: { root, memory, seat } } : { hold: 'memory root unresolved' }
+  return memory ? { w: { root, memory, seat, gen } } : { hold: 'memory root unresolved' }
 }
 
 // One tick delivers at most ONE item: the next after its turn starts, on the
 // following tick or turn end. Overlapping ticks of one module are skipped;
 // an old module's tick racing a reloaded one meets the compare-and-set.
-async function tick($: $): Promise<void> {
+async function tick($: $, start = lastTickAt): Promise<void> {
   if (isTicking || !config.installRoot) return
   isTicking = true
+  const flight: Deadline = active = { start, until: start + MAX_TICK_MS }
+  let gen = generation
+  const status = (text?: string) => {
+    checkGeneration(gen)
+    $.ui.status(text)
+  }
   let failed: string | undefined
   try {
     await begin($)
-    const where = await resolve($)
+    const where = await resolve($, gen)
+    checkGeneration(gen)
     if ('off' in where) {
-      $.ui.status(undefined)
+      status(undefined)
       // A seat the mod does not own: whatever it still holds in claimed/ goes back
       // to inbox/ (three a tick, no notes: a note line would read as a ledger entry).
       if (where.release && config.roomRoot) {
         const rw = where.release
+        await claimGeneration($)
+        if (active !== flight) throw new Superseded()
+        gen = rw.gen = generation
         let held: Entries | null = null
         try {
           held = await loadLedger($, rw, await readLog($, rw))
@@ -1228,16 +1302,18 @@ async function tick($: $): Promise<void> {
           await moveRoom($, rw, { id: `room:${rw.seat}:${file}`, source: 'room' }, [claimedFile, delivered ? processedFile : inboxFile], undefined, false, 'quiet')
         }
       }
-      await retireMarker($, where.release?.seat)
+      await retireMarker($, where.release?.seat, gen)
       return
     }
     if ('hold' in where) {
-      $.ui.status(`delivery: mod · ${where.hold}, holding`)
-      await retireMarker($)
+      status(`delivery: mod · ${where.hold}, holding`)
+      await retireMarker($, undefined, gen)
       return
     }
     const { w } = where
     await claimGeneration($, true)
+    if (active !== flight) throw new Superseded()
+    gen = w.gen = generation
     // The holds, read once a tick: the marker follows them before any ledger
     // early return, and the queue-level branches below reuse the same reads,
     // which are many awaits old by then (ledger import, sweeps, a job-results
@@ -1250,7 +1326,7 @@ async function tick($: $): Promise<void> {
     await settleMarker($, w, hold ?? freeze?.reason ?? null)
     const log = await readLog($, w)
     if (log.kind === 'corrupt' || log.kind === 'unreadable') {
-      $.ui.status(`delivery: mod · ledger-${log.kind}, holding`)
+      status(`delivery: mod · ledger-${log.kind}, holding`)
       return
     }
     let entries: Entries | null
@@ -1258,8 +1334,12 @@ async function tick($: $): Promise<void> {
       entries = await loadLedger($, w, log)
     } catch (error) {
       if (!(error instanceof StoreUnreadable)) throw error
-      $.ui.status('delivery: mod · store-unreadable, holding')
+      status('delivery: mod · store-unreadable, holding')
       return
+    }
+    if (entries) {
+      await writePendingRows($, w)
+      if (await recoverClaims($, w, entries)) entries = await loadLedger($, w, await readLog($, w))
     }
     await sweepAdmissions($, w, entries)
     await probeAdmission($, w)
@@ -1280,13 +1360,13 @@ async function tick($: $): Promise<void> {
       return { ...item, load: () => cached ??= item.load().then(v => { if (!v || 'error' in v) cached = undefined; return v }) }
     })
     if (!entries) {
-      $.ui.status(queue.length ? 'delivery: mod · ledger-missing, holding (seed it, see README)' : 'delivery: mod · 0 queued')
+      status(queue.length ? 'delivery: mod · ledger-missing, holding (seed it, see README)' : 'delivery: mod · 0 queued')
       return
     }
     const unresolved = Object.values(entries).filter(isUnresolved).length
     let heldNote = ''
     const show = (extra = '', queued = queue.length) =>
-      $.ui.status(`delivery: mod · ${queued} queued${unresolved ? ` · ${unresolved} unresolved` : ''}${extra}${heldNote}`)
+      status(`delivery: mod · ${queued} queued${unresolved ? ` · ${unresolved} unresolved` : ''}${extra}${heldNote}`)
 
     if (hold) {
       for (const item of queue) {
@@ -1390,6 +1470,7 @@ async function tick($: $): Promise<void> {
       const file = item.source === 'room' ? roomFile(w, item.id) : null
       // Turns can start between queue items; jobs have no gated Room claim.
       if (turnInFlight() && !lifecycleOnly(await item.load())) continue
+      checkGeneration(w.gen)
       if ((await $.prompt.read()).text !== '') {
         await record($, w, item, 'deferred:composer-busy', entry => !isFinal(entry) && entry?.status !== 'deferred:composer-busy')
         show(' · composer busy')
@@ -1431,6 +1512,8 @@ async function tick($: $): Promise<void> {
       // Reserve the attempt in shared state before publishing, so a reloaded
       // generation sees the in-flight admission and preserves its ticket.
       // Its durable claim follows publication, before any possible submit.
+      checkGeneration(w.gen)
+      const attemptState: Attempt = attemptInFlight = { id: item.id, attempts, sent: false }
       const claimExtra = { attempts, gen: generation, pid: ownerPid }
       const reservation = await record($, w, item, 'submitting', entry => !isFinal(entry), { ...claimExtra, persist: false })
       if (!reservation) return
@@ -1441,36 +1524,36 @@ async function tick($: $): Promise<void> {
       // older attempt finds a different attempt number and records and moves
       // nothing.
       const own = (entry: FleetDeliveryEntry | undefined) => isUnresolved(entry) && entry?.attempts === attempts
-      const settle = async (entered: Awaited<ReturnType<$['prompt']['submit']>>) => {
+      const settle = async (entered: Awaited<ReturnType<$['prompt']['submit']>>, place = w) => {
         if (entered.drop !== undefined) {
-          if (await record($, w, item, 'dropped', own, { attempts, detail: clean(entered.drop, 200) })) {
-            await restoreRoomFile($, w, item, { status: 'dropped', attempts })
+          if (await record($, place, item, 'dropped', own, { attempts, detail: clean(entered.drop, 200) })) {
+            await restoreRoomFile($, place, item, { status: 'dropped', attempts })
           }
           return
         }
         // A late start after a reconcile still landed: record it, and say so.
         const landed = await record(
           $,
-          w,
+          place,
           item,
           'submitted',
           entry => entry?.attempts === attempts && (isUnresolved(entry) || !isFinal(entry)),
           { attempts, detail: prior => (isUnresolved(prior) ? undefined : 'late start after reconcile') },
         )
         if (landed) {
-          await finishRoomFile($, w, item, { status: 'submitted', attempts })
+          await finishRoomFile($, place, item, { status: 'submitted', attempts })
           return
         }
         // Landed under another attempt's number: nothing is recorded, but the
         // operator is told it started.
         const now = (await $.state.get(LEDGER)).value?.[w.seat]?.[item.id]
         if (now && now.attempts !== attempts) {
-          await note($, w, item, now, `note: late start from attempt ${attempts}, check the transcript`)
+          await note($, place, item, now, `note: late start from attempt ${attempts}, check the transcript`)
         }
       }
-      const rejected = async () => {
+      const rejected = async (place = w) => {
         const status = retry('submit-rejected', attempts)
-        if ((await record($, w, item, status, own, { attempts })) && status.startsWith('error:')) await restoreRoomFile($, w, item, { status, attempts })
+        if ((await record($, place, item, status, own, { attempts })) && status.startsWith('error:')) await restoreRoomFile($, place, item, { status, attempts })
       }
       const defer = async (reason: string, detail?: string, consumesRetry = false, admission = false) => {
         const status = consumesRetry ? retry(reason, attempts) : `deferred:${reason}`
@@ -1487,7 +1570,7 @@ async function tick($: $): Promise<void> {
       // before waiting for live tickets, then injects its lifecycle leg.
       // Delay the durable submitting line until publication succeeds, so a
       // repeated no-cost admission failure does not churn two ledger lines.
-      try { await assertCurrent($) } catch (error) {
+      try { await assertCurrent($, w) } catch (error) {
         await undoReservation()
         throw error
       }
@@ -1496,6 +1579,7 @@ async function tick($: $): Promise<void> {
       const ticket = attempt ? admitFile(w, item, attempt) : null
       const body = ticket ? { version: 1, seat: w.seat, item: item.id, attempt, pid: Number(ownerPid), ts } : null
       if (ticket && body) {
+        checkGeneration(w.gen)
         const failed = await runHost($, ['node', '-e', WRITE, '--', ticket, JSON.stringify(body)])
         let present = failed ? await exists($, ticket) : true
         let squatted = false
@@ -1514,6 +1598,9 @@ async function tick($: $): Promise<void> {
             }
           } catch { present = null }
         }
+        if (present === true && w.gen !== generation) await removeAdmission($, { ...w, gen: generation }, ticket)
+        checkGeneration(w.gen)
+        if (present === true) attemptState.ticket = ticket
         if (failed && present !== true) {
           admissionFailure = failed
           await probeAdmission($, w)
@@ -1526,7 +1613,7 @@ async function tick($: $): Promise<void> {
           continue
         }
       }
-      const removeTicket = (noteMissing = false) => ticket && body ? removeAdmission($, w, ticket, item, { status: 'submitting', attempts }, noteMissing) : Promise.resolve()
+      const removeTicket = (noteMissing = false, place = w) => ticket && body ? removeAdmission($, place, ticket, item, { status: 'submitting', attempts }, noteMissing) : Promise.resolve()
       // The claim lands before either hold recheck and submit, in $.state and
       // on disk. Whoever loses it submits nothing and releases its ticket.
       // A failed log append is undone; non-delivery is still proven.
@@ -1562,31 +1649,42 @@ async function tick($: $): Promise<void> {
         return
       }
       let submit!: ReturnType<$['prompt']['submit']>
+      let answer = w
+      const takeAnswer = () => { answer = { ...w, gen: generation } }
       let result
       try {
         // Both hold re-reads precede the entire submit wait budget.
-        result = await waitForSubmit($, () => (submit = $.prompt.submit({ text: loaded.text })))
-      } catch {
+        result = await waitForSubmit($, () => {
+          checkGeneration(w.gen)
+          attemptState.sent = true
+          submit = $.prompt.submit({ text: loaded.text })
+          submit.then(takeAnswer, takeAnswer)
+          return submit
+        }, flight)
+      } catch (error) {
+        if (error instanceof Superseded) throw error
         try {
-          await rejected()
+          await rejected(answer)
         } finally {
-          await removeTicket()
+          await removeTicket(false, answer)
         }
         return
       }
+      flight.until = Math.max(flight.start, lastTickAt) + MAX_TICK_MS
       if (result === 'timeout') {
         // Not known to have entered or not: unresolved, never retried, until
         // the late answer comes or the operator reconciles it.
         // The late answer is wired first: a failed append below must not leave it unhandled.
-        void submit.then(settle, rejected).finally(() => removeTicket()).catch(() => {})
+        void submit.then(entered => settle(entered, answer), () => rejected(answer))
+          .finally(() => removeTicket(false, answer)).catch(() => {})
         await record($, w, item, 'submitting:unresolved', entry => entry?.status === 'submitting' && entry.attempts === attempts, { attempts })
         show(heldOn(item.id))
         return
       }
       try {
-        await settle(result)
+        await settle(result, answer)
       } finally {
-        await removeTicket(result.drop === undefined)
+        await removeTicket(result.drop === undefined, answer)
       }
       const now = (await $.state.get(LEDGER)).value?.[w.seat] ?? {}
       show('', queue.filter(one => !isFinal(now[one.id])).length)
@@ -1594,36 +1692,123 @@ async function tick($: $): Promise<void> {
     }
   } catch (error) {
     // A failed tick leaves the ledger as it stood; the next one retries.
-    if (!(error instanceof Superseded)) {
+    if (active === flight && !(error instanceof Superseded)) {
       failed = clean((error as Error)?.message, 160)
       if (failed !== lastTickError) try { $.ui.log(`fleet-delivery: tick failed: ${failed}`) } catch {}
     }
   } finally {
-    lastTickError = failed
-    isTicking = false
+    if (active === flight && !flight.retiring) {
+      lastTickError = failed
+      attemptInFlight = undefined
+      active = undefined
+      isTicking = false
+    }
+  }
+}
+
+// A reservation precedes its submit. Only a sent attempt can have entered.
+async function recoverClaims($: $, w: Where, entries: Entries): Promise<boolean> {
+  let changed = false
+  for (const [gen, { attempt, detail }] of retiredClaims) {
+    const { id, attempts, sent, ticket } = attempt
+    if (ticket && !sent) await removeAdmission($, w, ticket)
+    const item = { id, source: sourceOf(id) }
+    const status = sent ? 'submitting:unresolved' : 'deferred:tick-abandoned'
+    const count = sent ? attempts : attempts - 1
+    const matches = (entry?: FleetDeliveryEntry) =>
+      (entry?.status === 'submitting' && entry.gen === gen && entry.attempts === attempts) ||
+      (entry?.status === status && (entry.attempts ?? 0) === count) || (!sent && !entry)
+    if (matches(entries[id]) && await record($, w, item, status, matches, { attempts: count, detail })) {
+      changed = true
+      if (sent) $.ui.log(`fleet-delivery: ${id} is unresolved: ${detail}.${heldOn(id)}`)
+      else await restoreRoomFile($, w, item, { status, attempts: count })
+    }
+    checkGeneration(w.gen)
+    retiredClaims.delete(gen)
+  }
+  return changed
+}
+
+// Across a hot reload, a pending private temp rename can still replace a newer log.
+// A stale state copy merges with the log by each row's clock time.
+// An answer received but still being recorded at retirement can stay unresolved for the operator.
+// A restore sent before retirement can land while the replacement submits the same file.
+// An old claim move and the replacement's can interleave; if the claimed/ check then errors, the row says consumed and the file returns to the inbox.
+// A pointer admitted before an old claim move lands finds nothing to drain; a later tick delivers the file.
+async function retireTick($: $, flight: Deadline, now: number) {
+  const gen = generation
+  flight.retiring = true
+  const next = await claimGeneration($, 'advance')
+  if (active !== flight) return
+  checkGeneration(gen)
+  generation = next
+  const detail = `tick abandoned after ${now - flight.start} ms`
+  const at = new Date(now).toISOString()
+  pendingRows.add({ id: 'tick-abandoned', source: 'fleet-delivery', status: 'tick-abandoned', at, detail })
+  if (attemptInFlight && gen !== undefined) retiredClaims.set(gen, { attempt: attemptInFlight, detail })
+  if (writerTemp) revokeTemps.add(writerTemp)
+  writerTemp = undefined
+  retired = true
+  attemptInFlight = undefined
+  active = undefined
+  probing = undefined
+  logWrites = Promise.resolve()
+  serialMarker = promiseMutex()
+  tickOwned.clear()
+  claimsInFlight.clear()
+  isTicking = false
+  void tick($)
+}
+
+async function writePendingRows($: $, w: Where) {
+  for (const row of pendingRows) {
+    if (row.status === 'boot' && !ownerPid) continue
+    try {
+      await appendLog($, w, async log => {
+        if (!row.at) {
+          const at = await iso($)
+          checkGeneration(w.gen)
+          Object.assign(row, { at, pid: ownerPid, gen: w.gen })
+        }
+        const logged = log.kind === 'ok' && log.lines.some(line =>
+          line.id === row.id && line.at === row.at && line.detail === row.detail)
+        return logged ? [] : [row]
+      })
+      pendingRows.delete(row)
+    } catch { return }
   }
 }
 
 // Starts the 30 s timer, or restarts it when it threw or stopped ticking
 // (a refused period ends an interval without saying so).
-async function ensureTicking($: $): Promise<void> {
+async function ensureTicking($: $): Promise<number> {
   try {
     const now = await $.clock.now()
-    if (timer && now - lastTickAt <= STALE_MS) return
+    if (timer && now - lastTickAt <= STALE_MS) return Math.max(lastTickAt, now)
     timer?.cancel()
-    lastTickAt = now
+    lastTickAt = Math.max(lastTickAt, now)
     timer = $.clock.every(TICK_MS, () => {
-      void $.clock.now().then(now => {
-        lastTickAt = now
-      })
+      const flight = active
+      const start = lastTickAt + TICK_MS
+      void $.clock.now().then(async now => {
+        lastTickAt = Math.max(lastTickAt, now)
+        if (!flight && idleTick && active === idleTick && now > idleTick.start) {
+          idleTick.until += now - idleTick.start
+          idleTick.start = now
+        }
+        if (!flight || flight !== active || now <= flight.until) return
+        await retireTick($, flight, now)
+      }).catch(() => {})
       // isTicking is set before tick's first await: read it before the call.
       const blocked = isTicking
-      void tick($)
+      void tick($, start)
+      const idleTick = blocked ? undefined : active
       if (blocked) void refreshMarker($).catch(() => {})
     })
   } catch {
     timer = undefined
   }
+  return lastTickAt
 }
 
 // The undocumented cases (a permission prompt, plan mode, a draft in the
@@ -1634,18 +1819,23 @@ async function ensureTicking($: $): Promise<void> {
 async function probe($: $, w: Where): Promise<void> {
   const id = `probe:${await $.clock.now()}`
   const startedAt = await $.clock.now()
+  checkGeneration(w.gen)
   const draft = (await $.prompt.read()).text.length
-  const line = async (status: string, detail: string) =>
-    appendLog($, w, { id, source: 'probe', at: await iso($), status, detail })
+  const line = async (status: string, detail: string, place = w) =>
+    appendLog($, place, { id, source: 'probe', at: await iso($), status, detail })
   await line('probe:submitting', `composer-chars=${draft}`)
   try {
+    const at = await iso($)
+    checkGeneration(w.gen)
     const entered = await $.prompt.submit({
-      text: `[delivery-probe ${await iso($)}] A marker from the fleet-delivery mod, testing delivery. Reply with the single word PROBE-OK and do nothing else.`,
+      text: `[delivery-probe ${at}] A marker from the fleet-delivery mod, testing delivery. Reply with the single word PROBE-OK and do nothing else.`,
     })
+    const place = { ...w, gen: generation }
     const waited = `waited-ms=${(await $.clock.now()) - startedAt}`
-    await (entered.drop !== undefined ? line('probe:dropped', `${waited} ${clean(entered.drop, 160)}`) : line('probe:entered', waited))
+    await (entered.drop !== undefined ? line('probe:dropped', `${waited} ${clean(entered.drop, 160)}`, place) : line('probe:entered', waited, place))
   } catch (error) {
-    await line('probe:rejected', clean((error as Error)?.name, 60))
+    if (error instanceof Superseded) throw error
+    await line('probe:rejected', clean((error as Error)?.name, 60), { ...w, gen: generation })
   }
 }
 
@@ -1657,8 +1847,7 @@ async function commandPlace($: $): Promise<{ w: Where; entries: Entries } | stri
   if (!root || !seat) return 'not configured (installRoot unset or no valid seat name)'
   const memory = await memoryRoot($, root)
   if (!memory) return 'the memory root could not be resolved (see .aigent/state.json)'
-  const w = { root, memory, seat }
-  await claimGeneration($)
+  const w = { root, memory, seat, gen: await claimGeneration($) }
   const log = await readLog($, w)
   if (log.kind === 'corrupt' || log.kind === 'unreadable') return `${logPath(w)} is ${log.kind}`
   let entries: Entries | null
@@ -1740,7 +1929,7 @@ function promiseMutex() {
     return run
   }
 }
-const serialMarker = promiseMutex()
+let serialMarker = promiseMutex()
 let markerState: 'unknown' | 'published' | 'retired' = 'unknown'
 // Stamped into the marker so a second mod-owned session in the same seat
 // folder (a `claude -p` courier) cannot retire the live seat's marker, and
@@ -1877,12 +2066,12 @@ async function timeoutRace<T>($: $, pending: Promise<T>, ms: number, unavailable
 }
 
 // Row J: one deadline bounds turn WAITs; up to six full submit windows are separate.
-async function waitForSubmit<T>($: $, startSubmit: () => Promise<T>): Promise<T | 'timeout'> {
+async function waitForSubmit<T>($: $, startSubmit: () => Promise<T>, flight?: Deadline): Promise<T | 'timeout'> {
   const submit = startSubmit()
   submit.catch(() => {})
   const turnEnded = Symbol('turn.complete')
   const idle = Symbol('session.end')
-  const stopped = Symbol('wait ended')
+  const turnTimeout = Symbol('wait ended')
   let completions = 0
   let sessionEnded = false
   let clockAvailable = true
@@ -1891,6 +2080,7 @@ async function waitForSubmit<T>($: $, startSubmit: () => Promise<T>): Promise<T 
   let endSession!: (reason: typeof idle) => void
   const sessionEnd = new Promise<typeof idle>(done => { endSession = done })
   let expiry: Timer | undefined
+  let turnDeadline: number | undefined
   const wake = (sessionEnd = false) => {
     if (sessionEnd) { sessionEnded = true; expiry?.cancel(); notify(idle); endSession(idle) }
     else { completions++; notify(turnEnded) }
@@ -1907,20 +2097,21 @@ async function waitForSubmit<T>($: $, startSubmit: () => Promise<T>): Promise<T 
   }
   try {
     let expire!: () => void
-    const deadline = new Promise<typeof stopped>(done => { expire = () => done(stopped) })
+    const deadline = new Promise<typeof turnTimeout>(done => { expire = () => done(turnTimeout) })
     // Only turn WAITs observe the deadline. It cannot shorten a granted window.
     const pending = Promise.race([submit, deadline])
     pending.catch(() => {})
     for (let windows = 0; windows < TURN_WAIT_ROUNDS; windows++) {
       if (!sessionEnded && !completions && turnInFlight()) {
         // Idle submit windows do not consume the turn WAIT budget.
+        if (flight) flight.until = turnDeadline ??= Math.max(flight.start, lastTickAt) + TURN_WAIT_MS + MAX_TICK_MS
         if (!expiry) {
           try { expiry = $.clock.after(TURN_WAIT_MS, expire) } catch { return await clockless() }
         }
         const waiting = Promise.race([pending, ended])
         waiting.catch(() => {})
         const result = await waiting
-        if (result !== turnEnded && result !== idle) return result === stopped ? 'timeout' : result
+        if (result !== turnEnded && result !== idle) return result === turnTimeout ? 'timeout' : result
       }
       if (sessionEnded) return 'timeout'
       if (completions) {
@@ -1930,6 +2121,7 @@ async function waitForSubmit<T>($: $, startSubmit: () => Promise<T>): Promise<T 
       }
       // Session end interrupts WAITs and windows immediately; a late submit
       // settlement still corrects the unresolved ledger entry.
+      if (flight) flight.until = Math.max(flight.start, lastTickAt) + config.submitTimeoutMs + MAX_TICK_MS
       const result = await timeoutRace<T | typeof idle>($, Promise.race([submit, sessionEnd]), config.submitTimeoutMs, clockless)
       if (result === idle) return 'timeout'
       if (result !== 'timeout' || !clockAvailable) return result
@@ -1977,8 +2169,9 @@ async function publishMarker($: $, w: Where): Promise<void> {
     const sessionId = await sessionIdOrNull($)
     if (!sessionId) return
     const current = await readMarker($, w.seat)
+    checkGeneration(w.gen)
     const mine = ours(current, sessionId)
-    if (mine && current?.owner === 'mod' && current?.sessionId === sessionId && markerState === 'published' && now - markerAt < MARKER_EVERY_MS) return
+    if (mine && current?.owner === 'mod' && current?.sessionId === sessionId && markerState === 'published' && current.at === new Date(markerAt).toISOString() && now - markerAt < MARKER_EVERY_MS) return
     // Another live session's fresh marker (a courier in the seat folder, or the
     // seat's own earlier process): never overwritten, or pointers would flap
     // between the two and the courier's model would drain the seat's inbox.
@@ -1988,12 +2181,15 @@ async function publishMarker($: $, w: Where): Promise<void> {
       return
     }
     markerYielded = false
+    checkGeneration(w.gen)
     try {
       await $.fs.write(markerFile(w.seat), `${JSON.stringify({ seat: w.seat, owner: 'mod', version: FENCE_VERSION, at: new Date(now).toISOString(), stamp: markerStamp, sessionId })}\n`)
+      checkGeneration(w.gen)
       markerAt = now
       markerState = 'published'
       markerWarned = false
     } catch (error) {
+      checkGeneration(w.gen)
       if (!markerWarned) $.ui.log(`fleet-delivery: could not publish the native marker (${clean((error as Error)?.message, 120)}); peers will not announce to this seat`)
       markerWarned = true
     }
@@ -2006,25 +2202,30 @@ async function publishMarker($: $, w: Where): Promise<void> {
 // retired: a second session resolving to the same seat must not take the
 // live seat's marker down on its exit. One write per retirement: under a
 // hold, when the mod no longer owns the seat, and when the session ends.
-async function retireMarker($: $, seat?: string | null): Promise<void> {
+async function retireMarker($: $, seat?: string | null, gen = generation): Promise<void> {
   markerAt = 0
   if (!config.roomRoot) return
   // Always enqueued: a retire asked for during an in-flight publish must run
   // after it, not be skipped on the state the publish is about to change.
   await serialMarker(async () => {
-    if (markerState === 'retired') return
+    checkGeneration(gen)
+    if (!retired && markerState === 'retired') return
     seat ??= await seatName($)
     if (!seat) return
     const current = await readMarker($, seat)
     // Unreadable (torn, busy, denied): decide nothing; the next retire reads again.
     if (!current) return
     if (!ours(current, await sessionIdOrNull($))) return
+    checkGeneration(gen)
     if (current.owner === 'retired') {
       markerState = 'retired'
       return
     }
+    const at = await iso($)
+    checkGeneration(gen)
     try {
-      await $.fs.write(markerFile(seat), `${JSON.stringify({ seat, owner: 'retired', version: FENCE_VERSION, at: await iso($), stamp: markerStamp })}\n`)
+      await $.fs.write(markerFile(seat), `${JSON.stringify({ seat, owner: 'retired', version: FENCE_VERSION, at, stamp: markerStamp })}\n`)
+      checkGeneration(gen)
       markerState = 'retired'
     } catch {}
   })
@@ -2032,7 +2233,7 @@ async function retireMarker($: $, seat?: string | null): Promise<void> {
 
 // The marker's own hold check: published while both holds are clear, retired otherwise.
 async function settleMarker($: $, w: Where, hold: string | null): Promise<void> {
-  if (hold) await retireMarker($, w.seat)
+  if (hold) await retireMarker($, w.seat, w.gen)
   else await publishMarker($, w)
 }
 
@@ -2042,13 +2243,14 @@ async function settleMarker($: $, w: Where, hold: string | null): Promise<void> 
 // While published it looks every tick; retired or unknown, every
 // MARKER_EVERY_MS, so an off seat does not re-resolve its owner and memory
 // root every 30 s.
-async function refreshMarker($: $): Promise<void> {
+async function refreshMarker($: $, gen = generation): Promise<void> {
   if (!config.installRoot || !config.roomRoot) return
   const now = await $.clock.now()
   if (markerState !== 'published' && now - markerCheckedAt < MARKER_EVERY_MS) return
   markerCheckedAt = now
-  const place = await resolve($)
-  if (!('w' in place)) return retireMarker($)
+  const place = await resolve($, gen)
+  checkGeneration(gen)
+  if (!('w' in place)) return retireMarker($, undefined, gen)
   await settleMarker($, place.w, (await cycleHold($, place.w)) ?? (await supervisorHold($, place.w))?.reason ?? null)
 }
 
@@ -2138,7 +2340,7 @@ async function pointerHold($: $, text: string, matches: RegExpExecArray[], check
     const root = await installRoot($)
     const memory = root ? await memoryRoot($, root) : null
     if (memory === null) return bare ? held('memory root unresolved') : null
-    const w: Where = { root, memory, seat }
+    const w: Where = { root, memory, seat, gen: generation }
     // All filesystem work precedes the gate. A hung sample cannot park a claim.
     const samples = config.roomRoot ? await Promise.all(files.map(file => Promise.all([
       exists($, claimedFile(w, file)), exists($, inboxFile(w, file)),
@@ -2217,13 +2419,23 @@ export const register: Register = (on, options) => {
     resetTurnState('start')
     warnSubmitTimeout($)
     void begin($)
+    pendingRows.add({ id: 'boot', status: 'boot', source: 'fleet-delivery', at: '', detail: `session start ${++bootSequence} (${markerStamp})` })
     for (const command of COMMANDS) {
       try {
         await $.command.register(command)
       } catch {}
     }
-    await ensureTicking($)
-    void tick($)
+    const now = await ensureTicking($)
+    if (isTicking && ownerPid && generation !== undefined) {
+      void (async () => {
+        const place = await resolve($)
+        if (!('w' in place)) return
+        const log = await readLog($, place.w)
+        if (log.kind === 'ok' && log.lines.some(line => line.id === 'seed')) await writePendingRows($, place.w)
+      })().catch(() => {})
+    } else {
+      void tick($, now)
+    }
     return next(e)
   })
 
@@ -2251,8 +2463,8 @@ export const register: Register = (on, options) => {
       // Wake parked submits before any await, including ensureTicking.
       for (const wake of turnEndWaiters) wake()
       warnSubmitTimeout($)
-      await ensureTicking($)
-      void tick($)
+      const now = await ensureTicking($)
+      void tick($, now)
     }
     return next(e)
   })

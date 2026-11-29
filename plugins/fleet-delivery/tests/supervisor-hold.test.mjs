@@ -28,7 +28,7 @@ export const inspection = { tick, pointerHold, findPointers, pointerChecks, mute
   runtime: () => ({ timeout: config.submitTimeoutMs, timer, isTicking, promptSeq,
     admissions: [...promptAdmissions], owned: [...tickOwned] }),
   token: e => promptTokens.get(e), suppressTick: () => { isTicking = true },
-  claim: ($, w, item) => moveRoom($, w, item, [inboxFile, claimedFile], undefined, false, 'quiet', false)
+  claim: ($, w, item) => moveRoom($, { ...w, gen: generation }, item, [inboxFile, claimedFile], undefined, false, 'quiet', false)
 };
 // rig ${++moduleId}`)).toString('base64')) : await import(`../hooks/register.ts?rig=${++moduleId}`)
   const { register } = module
@@ -2883,5 +2883,21 @@ test('round31 item 5: angle-bracket peer words plus a GONE pointer are MIXED and
     for (const tag of ['cross-session-message', 'task-notification']) {
       assert.equal(pointerOnly(`<${tag}>\n${event20('gone.json').text}\n</${tag}>`), true)
     }
+  } finally { r.done() }
+})
+
+test('a reloaded module uses its own ledger temp from its first write', async () => {
+  const r = await rig()
+  try {
+    r.drop('a', 'peer', 'first message')
+    await r.tick()
+    const first = r.writes.find(path => path.includes('mod-delivery-ledger'))
+    r.writes.length = 0
+    await r.reload()
+    r.drop('b', 'peer', 'second message')
+    await r.tick()
+    const next = r.writes.find(path => path.includes('mod-delivery-ledger'))
+    assert.ok(first && next)
+    assert.notEqual(first, next)
   } finally { r.done() }
 })

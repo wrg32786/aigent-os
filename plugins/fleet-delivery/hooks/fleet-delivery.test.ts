@@ -12,6 +12,7 @@ const SCRIPT = `${ROOT}/daemons/job-results.mjs`
 // Backslashes to slashes and a Windows drive letter dropped, so one set of
 // POSIX constants compares equal to what the engine hands the hooks on every platform.
 const norm = (path: string) => path.replace(/\\/g, '/').replace(/^[A-Za-z]:(?=\/)/, '')
+const logTemp = /\/runtime\/mod-delivery-ledger\.[a-z0-9_-]+\.jsonl\.tmp(?:-[a-z0-9]+-[a-z0-9]*-[0-9]+)?$/
 
 const WITH_JOBS = { options: { ...CONFIGURED.options, jobSeat: 'alpha' } }
 
@@ -43,9 +44,17 @@ type World = {
   beforeRead?: () => void | Promise<void>
   // A race during a pointer's asynchronous hold checks.
   beforeFileRead?: (path: string) => Promise<void>
+  beforeStateSet?: (key: string) => Promise<void>
+  beforeLogWrite?: () => Promise<void>
+  beforeLogRename?: () => Promise<void>
+  afterLogRename?: () => Promise<void>
+  beforeTicketWrite?: () => Promise<void>
+  beforeMarkerWrite?: () => Promise<void>
+  beforePidProbe?: () => Promise<void>
   // Runs after the existence result is sampled, before its await resolves.
   afterExists?: (path: string) => Promise<void>
   beforeNow?: () => Promise<void>
+  afterNow?: () => Promise<void>
   afterMs?: number[]
   // Runs once, just before the first Room-file move: room_drain or an unmount acting first.
   beforeMove?: () => void | Promise<void>
@@ -116,7 +125,9 @@ function seat(on: On, world: World = {}) {
       const now = args[0] as Hook<'clock.now'>
       return on('clock.now', async ($, e, next) => {
         await world.beforeNow?.()
-        return now($, e, next)
+        const sample = await now($, e, next)
+        if (world.afterNow) await world.afterNow()
+        return sample
       })
     }
     return Reflect.apply(on, undefined, [name, ...args])
@@ -152,14 +163,16 @@ function seat(on: On, world: World = {}) {
     const text = files.get(norm(e.path))
     return text === undefined ? { deny: 'ENOENT' } : { value: text }
   })
-  on('fs.write', ($, e) => {
+  on('fs.write', async ($, e) => {
     // The seat's native marker in the Room (0.4.0): a plain write, never counted as a log write.
     if (/\/state\/native\/[a-z0-9_-]+\.json$/.test(norm(e.path))) {
+      await world.beforeMarkerWrite?.()
       files.set(norm(e.path), e.text)
       return { value: undefined }
     }
     // Only the log's temp file: the log itself is replaced by a rename.
-    expect(norm(e.path)).toMatch(/\/runtime\/mod-delivery-ledger\.[a-z0-9_-]+\.jsonl\.tmp$/)
+    expect(norm(e.path)).toMatch(logTemp)
+    await world.beforeLogWrite?.()
     if (failWrites > 0) {
       failWrites--
       return { deny: 'EIO' }
@@ -189,7 +202,8 @@ function seat(on: On, world: World = {}) {
     return { value: undefined }
   })
   on('state.get', ($, e) => ({ value: { ...slot(e.key) } }))
-  on('state.set', ($, e) => {
+  on('state.set', async ($, e) => {
+    await world.beforeStateSet?.(e.key)
     let held = slot(e.key)
     const next = e.value as Record<string, Entries>
     const current = held.value as Record<string, Entries> | undefined
@@ -239,7 +253,10 @@ function seat(on: On, world: World = {}) {
   })
   on('process.run', async ($, e) => {
     // The pid probes are told apart from the Room-file moves and are not in `runs`.
-    if (e.argv[2] === OWNER_PID) return { value: { exitCode: 0, stdout: world.pid ?? '4242', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
+    if (e.argv[2] === OWNER_PID) {
+      await world.beforePidProbe?.()
+      return { value: { exitCode: 0, stdout: world.pid ?? '4242', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
+    }
     if (e.argv[2] === PID_DEAD) {
       pidChecks.push(String(e.argv[4]))
       const alive = [...(world.cliDead ? [] : [world.pid ?? '4242']), ...(world.alive ?? [])].includes(String(e.argv[4]))
@@ -266,6 +283,7 @@ function seat(on: On, world: World = {}) {
       expect(ticket.attempt).toMatch(/^[0-9]+-[0-9]+-[0-9]+-[0-9]+-[0-9a-f]{6}$/)
       expect(norm(e.argv[4]!)).toBe(`${ROOM}/state/admit/${ticket.seat}/${file}.${ticket.attempt}.json`)
       expect(Number.isFinite(Date.parse(ticket.ts))).toBe(true)
+      await world.beforeTicketWrite?.()
       files.set(norm(e.argv[4]!), e.argv[5]!)
       return { value: { exitCode: 0, stdout: '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
     }
@@ -273,7 +291,9 @@ function seat(on: On, world: World = {}) {
       expect(e.argv.slice(0, 2)).toEqual(['node', '-e'])
       expect(e.argv[3]).toBe('--')
       expect(e.argv).toHaveLength(5)
-      expect(norm(e.argv[4]!)).toMatch(/^\/example\/room\/state\/admit\/[a-z0-9_-]+\/(?:[^/]+\.json|\.probe-[1-9][0-9]*)$/)
+      if (!logTemp.test(norm(e.argv[4]!))) {
+        expect(norm(e.argv[4]!)).toMatch(/^\/example\/room\/state\/admit\/[a-z0-9_-]+\/(?:[^/]+\.json|\.probe-[1-9][0-9]*)$/)
+      }
       files.delete(norm(e.argv[4]!))
       return { value: { exitCode: 0, stdout: '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
     }
@@ -284,7 +304,8 @@ function seat(on: On, world: World = {}) {
       expect(e.argv[3]).toBe('--')
       expect(e.argv).toHaveLength(6)
       const [from, to] = e.argv.slice(4).map(norm)
-      const isLog = from?.endsWith('.jsonl.tmp')
+      const isLog = logTemp.test(from ?? '')
+      if (isLog) await world.beforeLogRename?.()
       // The log is replaced over itself; a Room file is never moved over another.
       expect(e.argv[2]).toBe(isLog ? RENAME : MOVE)
       if (!isLog && world.beforeMove) {
@@ -308,6 +329,7 @@ function seat(on: On, world: World = {}) {
       }
       files.set(to, files.get(from)!)
       files.delete(from)
+      if (isLog) await world.afterLogRename?.()
       return { value: { ...ran, exitCode: 0 } }
     }
     expect(e.argv).toEqual(['node', SCRIPT, 'pending'])
@@ -381,6 +403,122 @@ function world(on: On, $: { turn: { complete: (e: typeof TURN) => Promise<unknow
   }
   return { ...s, turn }
 }
+
+test('the timer delivers waiting mail when the first tick never gets its clock reading', CONFIGURED, async ($, on) => {
+  const opts: World = { files: READY }
+  const w = world(on, $, opts)
+  let reads = 0
+  opts.beforeNow = async () => {
+    // ensureTicking reads the clock first. The next read starts the tick.
+    if (++reads === 2) await new Promise<void>(() => {})
+  }
+  await w.turn()
+  expect(reads).toBe(2)
+  await w.clock.advance(5 * 60_000)
+  await w.clock.settle()
+  expect(submits(w.log)).toHaveLength(0)
+  await w.clock.advance(30_000)
+  await w.clock.settle()
+  expect(submits(w.log)).toHaveLength(1)
+  expect(w.files.has(`${PROCESSED}/a.json`)).toBe(true)
+  expect(w.ledger().filter(line => line.status === 'tick-abandoned').map(line => line.detail))
+    .toEqual(['tick abandoned after 330000 ms'])
+})
+
+for (const stalled of [CYCLE, LOG]) test(`a late ${stalled === LOG ? 'ledger' : 'hold'} read cannot submit or write after the replacement delivered a lifecycle leg`, CONFIGURED, async ($, on) => {
+  const opts: World = { files: READY }
+  const w = world(on, $, opts)
+  let release!: () => void
+  const delayed = new Promise<void>(done => { release = done })
+  opts.beforeFileRead = async path => {
+    if (path !== stalled || !w.held('room:alpha:a.json')) return
+    opts.beforeFileRead = undefined
+    await delayed
+  }
+  await w.turn()
+  expect(w.held('room:alpha:a.json')?.status).toBe('submitting')
+  const firstGen = w.held('room:alpha:a.json')!.gen!
+  w.files.set(`${INBOX}/leg.json`, envelope('alpha-supervisor', '[refresh-cycle] Run the fleet resume lifecycle verb now'))
+  await w.clock.advance(330_000)
+  await w.clock.settle()
+  await w.turn()
+  expect(w.files.has(`${PROCESSED}/leg.json`)).toBe(true)
+  expect(w.ledger().some(row => row.status === 'deferred:tick-abandoned')).toBe(true)
+  const claims = w.ledger().filter(row => row.status === 'submitting')
+  expect(claims.at(-1).gen).toBeGreaterThan(firstGen)
+  const count = submits(w.log).length
+  const ledger = w.files.get(LOG)
+  release()
+  await w.clock.settle()
+  expect(submits(w.log)).toHaveLength(count)
+  expect(w.files.get(LOG)).toBe(ledger)
+  expect(w.held('room:alpha:a.json')?.status).toBe('submitted')
+})
+
+test('an abandoned tick cannot unlock its replacement', CONFIGURED, async ($, on) => {
+  const opts: World = { files: READY }
+  const w = world(on, $, opts)
+  let releaseFirst!: () => void
+  let releaseSecond!: () => void
+  w.beforeRead(() => new Promise<void>(done => { releaseFirst = done }))
+  await w.turn()
+  w.beforeRead(() => new Promise<void>(done => { releaseSecond = done }))
+  await w.clock.advance(330_000)
+  await w.clock.settle()
+  expect(w.log.filter(line => line === 'prompt.read')).toHaveLength(2)
+  releaseFirst()
+  await w.clock.settle()
+  await w.clock.advance(30_000)
+  await w.clock.settle()
+  expect(w.log.filter(line => line === 'prompt.read')).toHaveLength(2)
+  expect(submits(w.log)).toHaveLength(0)
+  releaseSecond()
+  await w.clock.settle()
+  expect(submits(w.log)).toHaveLength(1)
+})
+
+for (const stage of ['beforeLogWrite', 'beforeLogRename', 'beforeMarkerWrite', 'beforePidProbe'] as const) test(`the replacement can deliver while ${stage} is pending and its ledger survives the late answer`, CONFIGURED, async ($, on) => {
+  const opts: World = { files: READY }
+  const w = world(on, $, opts)
+  let release!: () => void
+  opts[stage] = () => {
+    opts[stage] = undefined
+    return new Promise<void>(done => { release = done })
+  }
+  await w.turn()
+  expect(submits(w.log)).toHaveLength(0)
+  await w.clock.advance(330_000)
+  await w.clock.settle()
+  expect(w.files.has(`${PROCESSED}/a.json`)).toBe(true)
+  const ledger = w.files.get(LOG)
+  release()
+  await w.clock.settle()
+  expect(w.files.get(LOG)).toBe(ledger)
+  expect(submits(w.log)).toHaveLength(1)
+})
+
+test('session start writes one boot line with the process and generation, including after clear', CONFIGURED, async ($, on) => {
+  const w = world(on, $, { files: READY, pid: '4321' })
+  on('session.start', ($, e) => ({ cwd: e.cwd }))
+  on('session.end', ($, e) => ({ sessionId: e.sessionId }))
+  on('command.register', () => ({ value: undefined } as never))
+  const start = () => $.session.start({ cwd: ROOT, surface: null, isInteractive: false } as never)
+  const time = Date.parse('2026-10-07T18:30:00Z')
+  await start()
+  await w.clock.settle()
+  await w.turn()
+  await w.clock.advance(30_000)
+  await w.clock.settle()
+  const boots = () => w.ledger().filter(line => line.status === 'boot')
+  expect(boots().map(line => [line.pid, line.gen])).toEqual([['4321', time]])
+  await $.session.end({ sessionId: 'alpha-sid', reason: 'clear' } as never)
+  w.wipe()
+  await start()
+  await w.clock.settle()
+  expect(boots().map(line => [line.pid, line.gen])).toEqual([['4321', time], ['4321', time]])
+  expect(w.held('boot')).toBeUndefined()
+  expect(submits(w.log)).toHaveLength(1)
+})
 
 test('owner absent: nothing is submitted, nothing is written', CONFIGURED, async ($, on) => {
   const { [OWNER]: _, ...files } = READY
@@ -3177,16 +3315,17 @@ test('round16: slow final hold reads do not consume the submit wait bound', CONF
   }
   void $.turn.complete({ ...TURN, turnId: 'other' } as never)
   await delayed
-  await w.clock.advance(20 * 60_000)
+  // Keep the read within the five-minute tick limit.
+  await w.clock.advance(4 * 60_000)
   release()
   await w.clock.settle()
   await w.clock.advance(10 * 60_000)
   await w.clock.settle()
   expect(afterMs).toEqual([60 * 60_000])
-  await w.clock.advance(40 * 60_000)
+  await w.clock.advance(48 * 60_000)
   await w.clock.settle()
   expect(w.held('room:alpha:leg.json')?.status).toBe('submitting')
-  await w.clock.advance(10 * 60_000)
+  await w.clock.advance(2 * 60_000)
   await w.clock.settle()
   expect(w.held('room:alpha:leg.json')?.status).toBe('submitting:unresolved')
   enter({ text: 'entered' })
@@ -3243,4 +3382,653 @@ for (const clockless of [false, true]) test(`round17: session.end wakes a parked
   await w.clock.settle()
   expect(w.held('room:alpha:leg.json')?.status).toBe('submitted')
   expect(w.ledger().some(entry => entry.status === 'submitting:unresolved')).toBe(true)
+})
+
+const NATIVE = `${ROOM}/state/native/alpha.json`
+function sessions(on: On, $: { session: { start: (e: never) => Promise<unknown>; end: (e: never) => Promise<unknown> } }) {
+  on('session.start', ($, e) => ({ cwd: e.cwd }))
+  on('session.end', ($, e) => ({ sessionId: e.sessionId }))
+  on('command.register', () => ({ value: undefined } as never))
+  return {
+    start: () => $.session.start({ cwd: ROOT, surface: null, isInteractive: false } as never),
+    end: () => $.session.end({ sessionId: 'alpha-sid', reason: 'clear' } as never),
+  }
+}
+
+test('GATE P1: mail is delivered after a session end whose marker write never returns', CONFIGURED, async ($, on) => {
+  const opts: World = { files: READY }
+  const w = world(on, $, opts)
+  const s = sessions(on, $ as never)
+  await s.start()
+  await w.clock.settle()
+  await w.turn()
+  await w.clock.advance(30_000)
+  await w.clock.settle()
+  expect(submits(w.log)).toHaveLength(1)
+  expect(w.files.has(NATIVE)).toBe(true)
+  // The retire at session end reaches its write, and the host never answers it.
+  let hung = 0
+  opts.beforeMarkerWrite = () => { hung++; opts.beforeMarkerWrite = undefined; return new Promise<void>(() => {}) }
+  void s.end()
+  await w.clock.settle()
+  expect(hung).toBe(1)
+  w.wipe()
+  w.files.set(`${INBOX}/b.json`, envelope('beta', 'second message'))
+  void s.start()
+  await w.clock.settle()
+  for (let i = 0; i < 4; i++) {
+    await w.clock.advance(330_000)
+    await w.clock.settle()
+  }
+  expect(submits(w.log)).toHaveLength(2)
+})
+
+test('GATE P2: mail is delivered after a late submit answer whose ledger write never returns', { options: { ...CONFIGURED.options, submitTimeoutMinutes: 1 } }, async ($, on) => {
+  let enter: (value: PromptSubmitResult) => void = () => {}
+  const late = new Promise<PromptSubmitResult>(done => { enter = done })
+  const opts: World = { files: READY, queue: [late] }
+  const w = world(on, $, opts)
+  void $.turn.complete(TURN)
+  await w.clock.settle()
+  await w.clock.advance(60_001)
+  await w.clock.settle()
+  expect(w.held('room:alpha:a.json')?.status).toBe('submitting:unresolved')
+  // The late answer arrives, and the host never answers the ledger write that records it.
+  let hung = 0
+  opts.beforeLogWrite = () => { hung++; opts.beforeLogWrite = undefined; return new Promise<void>(() => {}) }
+  enter({ text: 'entered' })
+  await w.clock.settle()
+  expect(hung).toBe(1)
+  w.files.set(`${INBOX}/b.json`, envelope('beta', 'second message'))
+  for (let i = 0; i < 4; i++) {
+    await w.clock.advance(330_000)
+    await w.clock.settle()
+  }
+  expect(submits(w.log)).toHaveLength(2)
+})
+
+test('GATE P3: a corrupt ledger at session start still shows its hold and publishes the marker', CONFIGURED, async ($, on) => {
+  const done = line({ id: 'room:alpha:a.json', source: 'room', at: 'x', status: 'submitted' })
+  const w = world(on, $, { files: { ...READY, [LOG]: `${SEED}${done.slice(0, done.length - 12)}` } })
+  const s = sessions(on, $ as never)
+  await s.start()
+  await w.clock.settle()
+  await w.turn()
+  await w.clock.advance(30_000)
+  await w.clock.settle()
+  expect(submits(w.log)).toEqual([])
+  expect(w.lastStatus()).toContain('ledger-corrupt')
+  expect(w.files.has(NATIVE)).toBe(true)
+  expect(w.log.filter(entry => entry.startsWith('log fleet-delivery: tick failed:'))).toEqual([])
+})
+
+test('GATE P4: two ticks in a row abandoned in a ledger write leave the ledger whole', CONFIGURED, async ($, on) => {
+  const opts: World = { files: READY }
+  const w = world(on, $, opts)
+  const releases: (() => void)[] = []
+  const hang = () => {
+    opts.beforeLogWrite = () => {
+      opts.beforeLogWrite = undefined
+      return new Promise<void>(done => { releases.push(done) })
+    }
+  }
+  hang()
+  await w.turn()
+  expect(releases).toHaveLength(1)
+  hang()
+  await w.clock.advance(330_000)
+  await w.clock.settle()
+  expect(releases).toHaveLength(2)
+  await w.clock.advance(330_000)
+  await w.clock.settle()
+  expect(w.files.has(`${PROCESSED}/a.json`)).toBe(true)
+  const ledger = w.files.get(LOG)
+  for (const release of releases) release()
+  await w.clock.settle()
+  const temps = [...w.files.keys()].filter(key => logTemp.test(key))
+  expect(w.files.get(LOG)).toBe(ledger)
+  expect(submits(w.log)).toHaveLength(1)
+  expect(new Set(temps).size).toBe(2)
+})
+
+test('GATE P5: a tick abandoned after its claim and before its submit does not hold ordinary mail', CONFIGURED, async ($, on) => {
+  const opts: World = { files: READY }
+  const w = world(on, $, opts)
+  opts.beforeFileRead = async path => {
+    if (path !== CYCLE || !w.held('room:alpha:a.json')) return
+    opts.beforeFileRead = undefined
+    await new Promise<void>(() => {})
+  }
+  await w.turn()
+  expect(w.held('room:alpha:a.json')?.status).toBe('submitting')
+  expect(submits(w.log)).toHaveLength(0)
+  const ticket = w.runs.find(argv => argv[2] === WRITE && argv[5])![4]!
+  expect(w.files.has(norm(ticket))).toBe(true)
+  w.files.set(`${INBOX}/b.json`, envelope('beta', 'second message'))
+  for (let i = 0; i < 3; i++) {
+    await w.clock.advance(330_000)
+    await w.clock.settle()
+  }
+  expect(submits(w.log).length).toBeGreaterThanOrEqual(1)
+  expect(w.files.has(norm(ticket))).toBe(false)
+  expect(w.ledger().filter(row => row.status === 'deferred:tick-abandoned')).toHaveLength(1)
+  expect(w.files.has(`${PROCESSED}/b.json`)).toBe(true)
+})
+
+test('GATE P6: an abandoned ledger write that lands during the next append does not replace it', CONFIGURED, async ($, on) => {
+  const opts: World = { files: READY }
+  const w = world(on, $, opts)
+  let releaseOld: () => void = () => {}
+  let releaseRename: () => void = () => {}
+  let renameHeld = false
+  opts.beforeLogWrite = () => {
+    opts.beforeLogWrite = undefined
+    return new Promise<void>(done => { releaseOld = done })
+  }
+  // The first tick stalls in its first ledger write.
+  await w.turn()
+  opts.beforeLogRename = () => {
+    opts.beforeLogRename = undefined
+    renameHeld = true
+    return new Promise<void>(done => { releaseRename = done })
+  }
+  // It is abandoned; its replacement writes its own temp file and waits in the rename.
+  await w.clock.advance(330_000)
+  await w.clock.settle()
+  expect(renameHeld).toBe(true)
+  // The old write lands now, between the replacement's write and its rename.
+  releaseOld()
+  await w.clock.settle()
+  releaseRename()
+  await w.clock.settle()
+  await w.clock.advance(30_000)
+  await w.clock.settle()
+  expect(statuses(w.ledger())).toContain('tick-abandoned')
+  expect(submits(w.log)).toHaveLength(1)
+  expect(w.files.has(`${PROCESSED}/a.json`)).toBe(true)
+})
+
+test('GATE P7: a ledger state write sent before an abandonment and landing after a clear cannot resubmit a delivered job', WITH_JOBS, async ($, on) => {
+  let release: () => void = () => {}
+  let stalled = 0
+  const opts: World = { files: { [OWNER]: MOD, [LOG]: SEED, [CYCLE]: IDLE, [SCRIPT]: '' }, pending: [{ id: 'j:1', job: 'j', acked: false }] }
+  opts.beforeStateSet = key => {
+    if (key !== 'ledger' || stalled++) return Promise.resolve()
+    return new Promise<void>(done => { release = done })
+  }
+  const w = world(on, $, opts)
+  // The first tick stalls in its first ledger state write (the load from the log).
+  await w.turn()
+  expect(stalled).toBeGreaterThan(0)
+  expect(submits(w.log)).toHaveLength(0)
+  // It is abandoned and its replacement delivers the job.
+  await w.clock.advance(330_000)
+  await w.clock.settle()
+  expect(submits(w.log)).toHaveLength(1)
+  // A /clear empties the state, then the old write lands.
+  w.wipe()
+  release()
+  await w.clock.settle()
+  await w.clock.advance(60_000)
+  await w.clock.settle()
+  expect(submits(w.log)).toHaveLength(1)
+})
+
+test('GATE P8: mail is delivered after a generation write inside the ledger writer never returns', CONFIGURED, async ($, on) => {
+  const opts: World = { files: READY }
+  const w = world(on, $, opts)
+  let reads = 0
+  let hung = 0
+  // The state clears while the first append is between its read and its write,
+  // and the host never answers the generation write that follows.
+  opts.beforeFileRead = async path => {
+    if (path !== LOG || ++reads !== 2) return
+    w.wipe()
+    opts.beforeStateSet = key => {
+      if (key !== 'generation' || hung++) return Promise.resolve()
+      return new Promise<void>(() => {})
+    }
+  }
+  await w.turn()
+  for (let i = 0; i < 4; i++) {
+    await w.clock.advance(330_000)
+    await w.clock.settle()
+  }
+  expect(hung).toBeGreaterThan(0)
+  expect(submits(w.log)).toHaveLength(1)
+})
+
+test('a retired flow resuming a ledger read cannot update the status line', CONFIGURED, async ($, on) => {
+  const opts: World = { files: READY }
+  const w = world(on, $, opts)
+  let release!: () => void
+  opts.beforeFileRead = async path => {
+    if (path !== LOG) return
+    opts.beforeFileRead = undefined
+    await new Promise<void>(done => { release = done })
+  }
+  await w.turn()
+  await w.clock.advance(330_000)
+  await w.clock.settle()
+  const before = w.log.filter(s => s.startsWith('status '))
+  w.files.set(LOG, 'corrupt')
+  release()
+  await w.clock.settle()
+  expect(before.length).toBeGreaterThan(0)
+  expect(w.log.filter(s => s.startsWith('status '))).toEqual(before)
+})
+
+test('a retired ticket publication removes its own path on arrival', CONFIGURED, async ($, on) => {
+  const opts: World = { files: READY }
+  const w = world(on, $, opts)
+  let release!: () => void
+  opts.beforeTicketWrite = () => {
+    opts.beforeTicketWrite = undefined
+    return new Promise<void>(done => { release = done })
+  }
+  await w.turn()
+  const path = w.runs.find(argv => argv[2] === WRITE)![4]!
+  await w.clock.advance(330_000)
+  await w.clock.settle()
+  expect(w.ledger().some(row => row.status === 'deferred:tick-abandoned')).toBe(true)
+  release()
+  await w.clock.settle()
+  expect(w.runs.some(argv => argv[2] === UNLINK && argv[4] === path)).toBe(true)
+  expect(w.files.has(norm(path))).toBe(false)
+})
+
+test('a boot row whose rename landed once survives its lost answer', CONFIGURED, async ($, on) => {
+  const opts: World = { files: { ...READY, [LOG]: SEED + IMPORTED } }
+  const w = world(on, $, opts)
+  const s = sessions(on, $ as never)
+  opts.afterLogRename = async () => {
+    if (!w.ledger().some(row => row.status === 'boot')) return
+    opts.afterLogRename = undefined
+    await new Promise<void>(() => {})
+  }
+  await s.start()
+  await w.clock.settle()
+  await w.clock.advance(330_000)
+  await w.clock.settle()
+  expect(w.files.has(`${PROCESSED}/a.json`)).toBe(true)
+  expect(w.ledger().filter(row => row.status === 'boot')).toHaveLength(1)
+})
+
+test('session start during an active tick records one boot after the ledger check', CONFIGURED, async ($, on) => {
+  const w = world(on, $, { files: READY })
+  const s = sessions(on, $ as never)
+  let release!: () => void
+  w.beforeRead(() => new Promise<void>(done => { release = done }))
+  await w.turn()
+  await s.start()
+  await w.clock.settle()
+  expect(w.ledger().filter(row => row.status === 'boot')).toHaveLength(1)
+  release()
+  await w.clock.settle()
+  await w.turn()
+  expect(w.ledger().filter(row => row.status === 'boot')).toHaveLength(1)
+})
+
+for (const stage of ['state', 'log']) test(`a sent submit stalled in its ${stage} write stays unresolved with the abandoned tick age until its late answer`, { options: { ...CONFIGURED.options, submitTimeoutMinutes: 1 } }, async ($, on) => {
+  let answer!: (value: PromptSubmitResult) => void
+  const opts: World = { files: READY, submit: new Promise(done => { answer = done }) }
+  const w = world(on, $, opts)
+  await w.turn()
+  expect(submits(w.log)).toHaveLength(1)
+  const stall = async () => {
+    opts.beforeStateSet = opts.beforeLogWrite = undefined
+    await new Promise<void>(() => {})
+  }
+  if (stage === 'state') opts.beforeStateSet = key => key === 'ledger' ? stall() : Promise.resolve()
+  else opts.beforeLogWrite = stall
+  await w.clock.advance(60_000)
+  await w.clock.settle()
+  await w.clock.advance(330_000)
+  await w.clock.settle()
+  const row = w.ledger().find(row => row.status === 'submitting:unresolved')
+  const age = Date.parse(w.ledger().find(row => row.status === 'tick-abandoned')?.at) - Date.parse(w.ledger()[0].at)
+  expect(age).toBeGreaterThan(300_000)
+  expect(row?.detail).toBe(`tick abandoned after ${age} ms`)
+  expect(w.log.some(s => s.includes(`is unresolved: tick abandoned after ${age} ms`))).toBe(true)
+  answer({ text: 'entered' })
+  await w.clock.settle()
+  expect(w.held('room:alpha:a.json')?.status).toBe('submitted')
+  expect(submits(w.log)).toHaveLength(1)
+})
+
+test('the tick republishes after an old retirement lands on its current marker', CONFIGURED, async ($, on) => {
+  const opts: World = { files: READY }
+  const w = world(on, $, opts)
+  const s = sessions(on, $ as never)
+  await s.start()
+  await w.clock.settle()
+  let release!: () => void
+  opts.beforeMarkerWrite = () => {
+    opts.beforeMarkerWrite = undefined
+    return new Promise<void>(done => { release = done })
+  }
+  void s.end()
+  await w.clock.settle()
+  await w.turn()
+  await w.clock.advance(330_000)
+  await w.clock.settle()
+  release()
+  await w.clock.settle()
+  expect(JSON.parse(w.files.get(NATIVE)!).owner).toBe('retired')
+  await w.turn()
+  expect(JSON.parse(w.files.get(NATIVE)!).owner).toBe('mod')
+})
+
+for (const kind of ['boot', 'tick-abandoned']) test(`a failed ${kind} append retries after delivery`, CONFIGURED, async ($, on) => {
+  const opts: World = { files: { ...READY, [LOG]: SEED + IMPORTED } }
+  const w = world(on, $, opts)
+  if (kind === 'boot') {
+    w.failNext(1)
+    await sessions(on, $ as never).start()
+  } else {
+    w.beforeRead(() => new Promise<void>(() => {}))
+    await w.turn()
+    w.failNext(1)
+    await w.clock.advance(330_000)
+  }
+  await w.clock.settle()
+  expect(submits(w.log)).toHaveLength(1)
+  expect(w.ledger().filter(row => row.status === kind)).toHaveLength(0)
+  await w.turn()
+  await w.turn()
+  expect(w.ledger().filter(row => row.status === kind)).toHaveLength(1)
+})
+
+test('boot waits for a verified pid before it is appended', CONFIGURED, async ($, on) => {
+  const opts: World = { files: READY, cliDead: true }
+  const w = world(on, $, opts)
+  await sessions(on, $ as never).start()
+  await w.clock.settle()
+  expect(w.ledger().some(row => row.status === 'boot')).toBe(false)
+  opts.cliDead = false
+  await w.turn()
+  expect(w.ledger().filter(row => row.status === 'boot').map(row => row.pid)).toEqual(['4242'])
+})
+
+test('a failed move from a retired claim releases the file for a pointer', CONFIGURED, async ($, on) => {
+  const opts: World = { files: READY, failMove: true }
+  const w = world(on, $, opts)
+  let release!: () => void
+  w.beforeMove(() => new Promise<void>(done => { release = done }))
+  await w.turn()
+  // Keep the replacement from claiming the file and clearing the old claim's ownership itself.
+  w.box.text = 'draft'
+  await w.clock.advance(330_000)
+  await w.clock.settle()
+  release()
+  await w.clock.settle()
+  const result = await $.prompt.submit(asPeerPrompt(A_POINTER))
+  expect(result.drop).toBeUndefined()
+})
+
+test('an idle timer starts its tick while its clock sample is pending', CONFIGURED, async ($, on) => {
+  const opts: World = { files: READY }
+  const w = world(on, $, opts)
+  await w.turn()
+  w.files.set(`${INBOX}/b.json`, ENVELOPE)
+  opts.beforeNow = async () => {
+    opts.beforeNow = undefined
+    await new Promise<void>(() => {})
+  }
+  await w.clock.advance(30_000)
+  await w.clock.settle()
+  expect(w.files.has(`${PROCESSED}/b.json`)).toBe(true)
+})
+
+test('a late ledger state write after a clear preserves an unresolved job', { options: { ...WITH_JOBS.options, submitTimeoutMinutes: 1 } }, async ($, on) => {
+  const prior = line({ id: 'job:j:1', source: 'job-results', at: '2026-10-07T18:00:00Z', status: 'deferred:composer-busy' })
+  const opts: World = {
+    files: { [OWNER]: MOD, [LOG]: SEED + prior, [CYCLE]: IDLE, [SCRIPT]: '' },
+    pending: [{ id: 'j:1', job: 'j', acked: false }],
+    submit: new Promise(() => {}),
+  }
+  const w = world(on, $, opts)
+  let release!: () => void
+  opts.beforeStateSet = async key => {
+    if (key !== 'ledger') return
+    opts.beforeStateSet = undefined
+    await new Promise<void>(done => { release = done })
+  }
+  await w.turn()
+  await w.clock.advance(330_000)
+  await w.clock.settle()
+  await w.clock.advance(60_000)
+  await w.clock.settle()
+  expect(w.held('job:j:1')?.status).toBe('submitting:unresolved')
+  w.wipe()
+  release()
+  await w.clock.settle()
+  expect(w.held('job:j:1')?.status).toBe('deferred:composer-busy')
+  await w.turn()
+  expect(submits(w.log)).toHaveLength(1)
+  expect(w.held('job:j:1')?.status).toBe('submitting:unresolved')
+})
+
+test('a recorded boot leaves no append queued for the next tick', CONFIGURED, async ($, on) => {
+  const opts: World = { files: READY }
+  const w = world(on, $, opts)
+  await sessions(on, $ as never).start()
+  await w.clock.settle()
+  expect(w.ledger().filter(row => row.status === 'boot')).toHaveLength(1)
+  let reads = 0
+  opts.beforeFileRead = async path => { if (path === LOG) reads++ }
+  await w.turn()
+  expect(reads).toBe(1)
+})
+
+test('a late publish under a hold is retired on the next tick', CONFIGURED, async ($, on) => {
+  const opts: World = { files: READY }
+  const w = world(on, $, opts)
+  let release!: () => void
+  opts.beforeMarkerWrite = () => {
+    opts.beforeMarkerWrite = undefined
+    return new Promise<void>(done => { release = done })
+  }
+  await w.turn()
+  w.files.set(CYCLE, JSON.stringify({ state: 'working' }))
+  await w.clock.advance(330_000)
+  await w.clock.settle()
+  release()
+  await w.clock.settle()
+  expect(JSON.parse(w.files.get(NATIVE)!).owner).toBe('mod')
+  await w.turn()
+  expect(JSON.parse(w.files.get(NATIVE)!).owner).toBe('retired')
+})
+
+test('a retired tick reporting a host clock error leaves the current tick status alone', CONFIGURED, async ($, on) => {
+  const opts: World = { files: READY }
+  const w = world(on, $, opts)
+  let reads = 0
+  let release!: () => void
+  opts.beforeNow = async () => {
+    if (++reads !== 2) return
+    await new Promise<void>(done => { release = done })
+    throw new Error('late clock error')
+  }
+  await w.turn()
+  await w.clock.advance(330_000)
+  await w.clock.settle()
+  expect(w.files.has(`${PROCESSED}/a.json`)).toBe(true)
+  release()
+  await w.clock.settle()
+  expect(w.log.filter(s => s.startsWith('log fleet-delivery: tick failed:'))).toEqual([])
+})
+
+test('session start samples its start time before registering commands', CONFIGURED, async ($, on) => {
+  const order: string[] = []
+  const opts: World = { files: READY, beforeNow: async () => { order.push('clock') } }
+  const w = world(on, $, opts)
+  on('session.start', ($, e) => ({ cwd: e.cwd }))
+  on('command.register', () => { order.push('command'); return { value: undefined } as never })
+  await $.session.start({ cwd: ROOT, surface: null, isInteractive: false } as never)
+  await w.clock.settle()
+  expect(order).toContain('command')
+  expect(order[0]).toBe('clock')
+})
+
+test('a late timer clock sample cannot shorten the bound after a slow final hold read', CONFIGURED, async ($, on) => {
+  const opts: World = { files: READY }
+  const w = world(on, $, opts)
+  await w.turn()
+  w.files.set(`${INBOX}/b.json`, ENVELOPE)
+  let releaseClock!: () => void
+  let releaseHold!: () => void
+  opts.afterNow = () => {
+    opts.afterNow = undefined
+    return new Promise<void>(done => { releaseClock = done })
+  }
+  opts.beforeFileRead = async path => {
+    if (path !== CYCLE || w.held('room:alpha:b.json')?.status !== 'submitting') return
+    opts.beforeFileRead = undefined
+    await new Promise<void>(done => { releaseHold = done })
+  }
+  await w.clock.advance(30_000)
+  await w.clock.settle()
+  await w.clock.advance(240_000)
+  await w.clock.settle()
+  releaseClock()
+  await w.clock.settle()
+  opts.beforeStateSet = async key => {
+    if (key !== 'ledger') return
+    opts.beforeStateSet = undefined
+    await new Promise<void>(() => {})
+  }
+  releaseHold()
+  await w.clock.settle()
+  expect(submits(w.log)).toHaveLength(2)
+  await w.clock.advance(120_000)
+  await w.clock.settle()
+  expect(w.ledger().filter(row => row.status === 'tick-abandoned')).toHaveLength(0)
+  await w.clock.advance(210_000)
+  await w.clock.settle()
+  expect(w.ledger().filter(row => row.status === 'tick-abandoned')).toHaveLength(1)
+})
+
+test('GATE P11: a message whose claim move never answers is delivered after the tick is abandoned', CONFIGURED, async ($, on) => {
+  const opts: World = { files: READY }
+  const w = world(on, $, opts)
+  // The first tick sends its claim move, inbox to claimed, and the host never answers it.
+  w.beforeMove(() => new Promise<void>(() => {}))
+  await w.turn()
+  expect(submits(w.log)).toHaveLength(0)
+  for (let i = 0; i < 3; i++) {
+    await w.clock.advance(330_000)
+    await w.clock.settle()
+  }
+  await w.turn()
+  expect(submits(w.log)).toHaveLength(1)
+})
+
+test('a claim move that returns after replacement delivery leaves one processed file and one submit', CONFIGURED, async ($, on) => {
+  const w = world(on, $, { files: READY })
+  let release!: () => void
+  w.beforeMove(() => new Promise<void>(done => { release = done }))
+  await w.turn()
+  expect(submits(w.log)).toHaveLength(0)
+  await w.clock.advance(330_000)
+  await w.clock.settle()
+  expect(submits(w.log)).toHaveLength(1)
+  expect(w.files.has(`${PROCESSED}/a.json`)).toBe(true)
+
+  release()
+  await w.clock.settle()
+  await w.turn()
+  expect(submits(w.log)).toHaveLength(1)
+  expect(w.files.has(`${PROCESSED}/a.json`)).toBe(true)
+  expect(w.files.has(`${INBOX}/a.json`)).toBe(false)
+  expect(w.files.has(`${CLAIMED}/a.json`)).toBe(false)
+})
+
+test('a stale ledger state write between queue load and reservation preserves the previous delivery', WITH_JOBS, async ($, on) => {
+  const pending = [{ id: 'j:1', job: 'j', acked: false }]
+  const opts: World = { files: { [OWNER]: MOD, [LOG]: SEED, [CYCLE]: IDLE, [SCRIPT]: '' }, pending }
+  const w = world(on, $, opts)
+  let releaseWrite!: () => void
+  opts.beforeStateSet = key => {
+    if (key !== 'ledger') return Promise.resolve()
+    opts.beforeStateSet = undefined
+    return new Promise<void>(done => { releaseWrite = done })
+  }
+  await w.turn()
+  await w.clock.advance(330_000)
+  await w.clock.settle()
+  expect(w.held('job:j:1')?.status).toBe('submitted')
+
+  pending.push({ id: 'j:2', job: 'j', acked: false })
+  let resumeClaim!: () => void
+  w.beforeRead(() => new Promise<void>(done => { resumeClaim = done }))
+  await w.turn()
+  w.wipe()
+  releaseWrite()
+  await w.clock.settle()
+  expect(w.held('seed')).toBeDefined()
+  expect(w.held('job:j:1')).toBeUndefined()
+
+  resumeClaim()
+  await w.clock.settle()
+  expect(w.held('job:j:2')?.status).toBe('submitted')
+  expect(w.held('job:j:1')?.status).toBe('submitted')
+  expect(submits(w.log)).toHaveLength(2)
+})
+
+test('a late marker publish cannot leave an older timestamp over the replacement marker', CONFIGURED, async ($, on) => {
+  const opts: World = { files: READY }
+  const w = world(on, $, opts)
+  let release!: () => void
+  opts.beforeMarkerWrite = () => {
+    opts.beforeMarkerWrite = undefined
+    return new Promise<void>(done => { release = done })
+  }
+  await w.turn()
+  await w.clock.advance(330_000)
+  await w.clock.settle()
+  const publishedAt = JSON.parse(w.files.get(NATIVE)!).at
+  release()
+  await w.clock.settle()
+  expect(Date.parse(JSON.parse(w.files.get(NATIVE)!).at)).toBeLessThan(Date.parse(publishedAt))
+  await w.turn()
+  expect(JSON.parse(w.files.get(NATIVE)!).at).toBe(publishedAt)
+})
+
+test('a hold retires a late publication even after the replacement already retired the marker', CONFIGURED, async ($, on) => {
+  const opts: World = { files: READY }
+  const w = world(on, $, opts)
+  await w.turn()
+  expect(JSON.parse(w.files.get(NATIVE)!).owner).toBe('mod')
+  opts.sessionId = 'next-session'
+  let release!: () => void
+  opts.beforeMarkerWrite = () => {
+    opts.beforeMarkerWrite = undefined
+    return new Promise<void>(done => { release = done })
+  }
+  await w.turn()
+  w.files.set(CYCLE, JSON.stringify({ state: 'working' }))
+  await w.clock.advance(330_000)
+  await w.clock.settle()
+  expect(JSON.parse(w.files.get(NATIVE)!).owner).toBe('retired')
+  release()
+  await w.clock.settle()
+  expect(JSON.parse(w.files.get(NATIVE)!).owner).toBe('mod')
+  await w.turn()
+  expect(JSON.parse(w.files.get(NATIVE)!).owner).toBe('retired')
+})
+
+test('an unsent claim returns to the inbox when a draft prevents the replacement from delivering it', CONFIGURED, async ($, on) => {
+  const opts: World = { files: READY, beforeTicketWrite: () => new Promise<void>(() => {}) }
+  const w = world(on, $, opts)
+  await w.turn()
+  expect(w.files.has(`${CLAIMED}/a.json`)).toBe(true)
+  w.box.text = 'draft'
+  await w.clock.advance(330_000)
+  await w.clock.settle()
+  expect(w.ledger().some(row => row.status === 'deferred:tick-abandoned')).toBe(true)
+  expect(w.lastStatus()).toContain('composer busy')
+  expect(submits(w.log)).toHaveLength(0)
+  expect(w.files.has(`${INBOX}/a.json`)).toBe(true)
+  expect(w.files.has(`${CLAIMED}/a.json`)).toBe(false)
 })
