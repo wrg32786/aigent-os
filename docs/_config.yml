@@ -8,7 +8,7 @@ social:
   name: aigent-os
   links:
     - https://github.com/wrg32786/aigent-os
-    - https://tools.theaigent.xyz/os
+    - https://tools.theaigent.co/os
 defaults:
   - scope:
       path: ""

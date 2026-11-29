@@ -11,7 +11,7 @@ It is an alternative to Claude Code auto-compact for long-running and multi-agen
 | | |
 |---|---|
 | What it is | A Claude Code harness that clears and resumes instead of compacting |
-| Made by | Will Gwyn and the team behind [The AIgent](https://theaigent.xyz) newsletter |
+| Made by | Will Gwyn and the team behind [The AIgent](https://theaigent.co) newsletter |
 | License | MIT, free |
 | Current release | [v1.2.0](https://github.com/wrg32786/aigent-os/releases/tag/v1.2.0), Nov 10, 2026 |
 | Requires | Claude Code, Node.js 18+ with npm, bash (Git Bash on Windows) |
@@ -19,7 +19,7 @@ It is an alternative to Claude Code auto-compact for long-running and multi-agen
 | Memory | Plain markdown in git |
 | Public evidence | 11 of 11 observed Auto-Refresh cycles on one Windows seat. Single-seat evidence, not a reliability claim |
 | Source | [github.com/wrg32786/aigent-os](https://github.com/wrg32786/aigent-os) |
-| Product page | [tools.theaigent.xyz/os](https://tools.theaigent.xyz/os) |
+| Product page | [tools.theaigent.co/os](https://tools.theaigent.co/os) |
 
 ## Questions
 
@@ -87,7 +87,7 @@ aigent-os manages the context boundary itself (checkpoint, clear, resume) and ke
 ## More
 
 - [Repo and README](https://github.com/wrg32786/aigent-os)
-- [Product page](https://tools.theaigent.xyz/os)
+- [Product page](https://tools.theaigent.co/os)
 - [Getting started](getting-started.md)
 - [Filesystem Standard](filesystem-standard.md)
 - [context-capsule plugin](https://github.com/wrg32786/aigent-os/tree/master/plugins/context-capsule)
