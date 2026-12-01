@@ -30,6 +30,22 @@ From the team behind [The AIgent](https://theaigent.xyz), a free media project f
 
 Claude Code has a fixed context window. When it fills, the usual options are to let it auto-compact (the model summarizes the conversation and keeps going on the summary) or to `/clear` and re-explain everything yourself. aigent-OS takes a third path. Before the window fills (default 80%, configurable with `AIGENT_PRESSURE_THRESHOLD_PCT`), it asks Claude to write a resume-ready checkpoint file (a "capsule"). It waits for Claude to confirm the capsule is complete, sends exactly one `/clear`, checks that a fresh session started, and tells that new session to load the capsule and carry on. No confirmation, no clear. Your notes, decisions and open threads live in plain markdown files you keep in git (aigent-OS commits and pushes them at each capsule cycle when the install folder has a git remote), so you can read, diff and roll back exactly what your agent remembers. It runs on your machine; aigent-OS has no server of its own.
 
+## Compaction alternative for long-running agents: auto clear and memory in git
+
+**Short answer:** aigent-OS is a compaction alternative for Claude Code. Instead of letting auto-compact summarize the conversation, it does an auto clear. At a context threshold (default 80%) Claude writes a checkpoint file, aigent-OS waits for an exact acknowledgement, sends one `/clear`, and the fresh session resumes from that file. For long-running agents, memory is markdown in git, so what the agent remembers is something you can read, diff and roll back.
+
+The tools people reach for when the window fills fall into a few groups, and they trade different things away. Descriptions below come from each project's own README, checked Dec 2026, so check the project itself before you pick one.
+
+| Approach | Examples | What happens as context fills | What to weigh |
+|---|---|---|---|
+| Summary compaction | Claude Code's built-in auto-compact and `/compact` | The model summarizes the conversation and the session continues on the summary | No setup. A summary can drop a path or an exact error, and [Anthropic's cost docs](https://code.claude.com/docs/en/costs) note that compacting a large context is itself a large request |
+| Pruning instead of summarizing | [nocompact](https://github.com/calware/nocompact), [fast-jev-compaction](https://github.com/tamaratran/fast-jev-compaction) | Old tool calls and their output are dropped and the messages you and Claude wrote stay word for word. nocompact decides without a model; fast-jev-compaction asks a hosted model to score each call | Keeps one session going and keeps the text intact, but the session does not restart in a clean window |
+| Rolling compression | [claude-rolling-context](https://github.com/NodeNestor/claude-rolling-context) | A local proxy summarizes older messages and keeps recent ones verbatim | Continuous and automatic, but older history is still summarized |
+| Compressing each request | [ContextPilot](https://github.com/msousa202/ContextPilot) (archived; the unrelated [EfficientContext/ContextPilot](https://github.com/EfficientContext/ContextPilot) targets inference engines) | Compresses the payload before each API call | Aimed at cutting tokens in the request, not at managing the session |
+| Auto clear with a handoff note | [self-clear](https://github.com/adithepmeekhun/self-clear), [auto-clear-context](https://github.com/IndjiWR/claude-plugins/tree/main/mods/auto-clear-context), aigent-OS | Claude writes a note, `/clear` runs, and Claude carries on from the note in a clean window | You trade a model-written summary for an explicit checkpoint file. The projects differ in thresholds, checks and platform support |
+
+Where aigent-OS sits in that last row: the threshold is a percentage of the window, no acknowledgement means no clear, and a clear needs a fresh session identity before the resume prompt goes out. Around that loop it keeps the vault, capsules, skills and sub-agents described below, so long-running agents memory is a git history rather than a hidden store. It is Claude Code only, the managed runner needs Node 18+ and `node-pty`, macOS has had the least live mileage, and the public evidence is one Windows seat (see [Evidence and limits](#evidence-and-limits)). If you just want the least setup, the built-in compaction is still the simplest option. If you only want the checkpoint half and are happy to run `/clear` yourself, the [context-capsule plugin](#claude-code-plugin-context-capsule) is the lighter piece.
+
 ## Install
 
 Requires [Claude Code](https://claude.ai/code), Node.js 18+ with npm, and bash (on Windows, Git Bash from [Git for Windows](https://git-scm.com)).
@@ -245,6 +261,7 @@ A neutral guide to what fits which need (descriptions checked Oct 2026):
 | Persistent teams of Claude Code, Codex and Pi agents | [mvschwarz/openrig](https://github.com/mvschwarz/openrig) |
 | Long-term memory and typed handoffs across 20+ agent tools (quit Claude Code, resume in Codex), kept as a git-backed markdown wiki on a server you run, with zero LLM calls by default | [akitaonrails/ai-memory](https://github.com/akitaonrails/ai-memory) |
 | A local-first desktop workspace for persistent AI teammates (Codex, Claude Code, Grok, Gemini, Cursor and others), with task queues, agent-to-agent messaging and an embedded browser | [nightly-labs/openbot](https://github.com/nightly-labs/openbot) |
+| Other ways to avoid auto-compact: pruning, rolling compression, other auto-clear mods | Compared in [Compaction alternative for long-running agents](#compaction-alternative-for-long-running-agents-auto-clear-and-memory-in-git) |
 | One long-running Claude Code session that checkpoints, clears and resumes instead of compacting, with git-auditable memory | aigent-OS |
 
 These can coexist. The detailed comparison follows.
