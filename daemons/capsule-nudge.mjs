@@ -201,7 +201,9 @@ export function ackNoticeFor({ payload, env = process.env, fsImpl = fs, now = ()
   const cycleFile = path.join(runtime, 'auto-clear-cycle.json');
   const cycle = readJson(cycleFile, fsImpl);
   let mtime = null;
-  try { mtime = fsImpl.statSync(cycleFile).mtimeMs; } catch { /* no cycle file */ }
+  // No cycle file at all: no refresh runner has ever run on this install (an install without the
+  // launcher). A Stop block there shows the operator "Stop hook reported a problem" on their first capsule.
+  try { mtime = fsImpl.statSync(cycleFile).mtimeMs; } catch { return null; }
   const open = cycle && cycle.session_id === sessionId && typeof cycle.cycle_id === 'string'
     && typeof cycle.state === 'string' && cycle.state !== 'idle';
   const waitingForLine = open && WAITING_AT_STOP(cycle.state);
