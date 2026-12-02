@@ -402,7 +402,7 @@ test('the ack inside a cycle the runner has in hand is the runner\'s to answer: 
   assert.ok(Number.isFinite(DEFAULT_CLEAR_VERIFY_TTL_MS) && CLEAR_IN_HAND_MS > DEFAULT_CLEAR_VERIFY_TTL_MS, 'longer than the runner\'s own clear watchdog');
 });
 
-test('the ack with a stalled cycle, or no cycle file at all, gets its notice', () => {
+test('the ack with a stalled cycle gets its notice; with no cycle file at all (no runner on this install) it stays silent', () => {
   const stale = fixture(waiting({ state: 'clear-submitted' }));
   try {
     touchCycle(stale, T0 - 100 * 60_000);   // 2026-11-22: the runner turned itself off at clear-submitted; the next capsule came 100 min later
@@ -418,7 +418,8 @@ test('the ack with a stalled cycle, or no cycle file at all, gets its notice', (
   } finally { odd.done(); }
   const none = fixture(null);
   try {
-    assert.match(ackNoticeFor({ payload: ackStop(), env: none.env, now: () => T0 }), /No refresh cycle is open/);
+    assert.equal(ackNoticeFor({ payload: ackStop(), env: none.env, now: () => T0 }), null, 'no runner has ever run here: a Stop block would show the operator a problem');
+    assert.equal(fs.existsSync(path.join(none.runtime, ACK_NOTICE_FILE)), false, 'nothing recorded either');
   } finally { none.done(); }
 });
 
