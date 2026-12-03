@@ -42,3 +42,9 @@ aigent-OS bundles the following third-party skills under their respective open-s
 ## Not included
 
 **emil-design-eng**: Based on Emil Kowalski's design engineering philosophy (animations.dev). No explicit open-source license confirmed for the skill file; excluded pending license clarification.
+
+---
+
+## Skill validation idea
+
+The CI check for skill files is our own small script. The idea of validating skills in CI comes from [google-labs-code/stitch-skills](https://github.com/google-labs-code/stitch-skills) (Apache 2.0). No code was copied.
