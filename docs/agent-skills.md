@@ -75,3 +75,11 @@ skills/<skill-name>/
 ```
 
 See the [specification](https://agentskills.io/specification) for the frontmatter fields. A catalog of the skills in this repo lives in [`skills/skill-index.json`](../skills/skill-index.json).
+
+## Checking the skills
+
+```bash
+python3 scripts/validate_skills.py
+```
+
+The unit tests run it in CI (`tests/test_skills_spec.py`). If you add a skill, it fails when the name does not match the folder or the description is over 1024 characters.
