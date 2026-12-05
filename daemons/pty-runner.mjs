@@ -6658,6 +6658,9 @@ export class ManagedPtyRunner {
       this._refusalBudgetSpent = false;
     }
     const spend = (lines) => {
+      // After the budget-spent notice nothing more is written for this cycle,
+      // even a write small enough to fit what is left, so the notice stays last.
+      if (this._refusalBudgetSpent) return false;
       if (this._refusalLines + lines <= REFUSAL_LOG_LINES_PER_CYCLE) {
         this._refusalLines += lines;
         return true;

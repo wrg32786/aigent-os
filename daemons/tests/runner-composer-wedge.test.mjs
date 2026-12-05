@@ -153,3 +153,21 @@ test('a new cycle gets a fresh budget', () => withRunner(({ runner, clock }) => 
   const last = allLines(runner.memRoot).at(-1);
   assert.match(last, /AUTO-CLEAR REFUSED \(code-a\)/);
 }));
+
+test('at 39 lines a refusal that does not fit ends the cycle: the notice stays last', () => withRunner(({ runner, clock }) => {
+  runner._noteSubmissionRefusal('code-a');
+  for (let i = 0; i < REFUSAL_LOG_LINES_PER_CYCLE - 3; i += 1) {
+    clock.ms += REFUSAL_HEARTBEAT_MS;
+    runner._noteSubmissionRefusal('code-a');
+  }
+  assert.equal(budgetUse(allLines(runner.memRoot)).used, REFUSAL_LOG_LINES_PER_CYCLE - 1);
+  runner._noteSubmissionRefusal('code-b');
+  for (let i = 0; i < 3; i += 1) {
+    clock.ms += REFUSAL_HEARTBEAT_MS;
+    runner._noteSubmissionRefusal('code-b');
+  }
+  const all = allLines(runner.memRoot);
+  assert.match(all.at(-1), /REFUSAL LOG BUDGET SPENT/);
+  assert.equal(budgetUse(all).spent, 1);
+  assert.equal(budgetUse(all).used, REFUSAL_LOG_LINES_PER_CYCLE - 1);
+}));
