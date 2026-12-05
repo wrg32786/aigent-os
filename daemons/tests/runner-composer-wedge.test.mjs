@@ -7,7 +7,7 @@ import * as fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {
-  InputOwnershipTracker, ManagedPtyRunner, REFUSAL_HEARTBEAT_MS, REFUSAL_HEARTBEAT_MAX_LINES,
+  InputOwnershipTracker, ManagedPtyRunner, REFUSAL_HEARTBEAT_MS, REFUSAL_LOG_LINES_PER_CYCLE,
 } from '../pty-runner.mjs';
 
 const ESC = String.fromCharCode(27);
@@ -94,18 +94,30 @@ test('a new cycle starts the refusal age and count over and prints again', () =>
   assert.match(lines()[2], /for 10 min, 2 ticks, cycle=cycle-34;/);
 }));
 
-test('heartbeats stop at the per-cycle cap, and the last one says so', () => withRunner(({ runner, clock, lines }) => {
+// The cycle's log budget counts each refusal as two lines (its event and its
+// log line) and each heartbeat as one; the test stubs the event out of the log.
+function budgetUse(all) {
+  const refusals = all.filter((line) => line.includes('AUTO-CLEAR REFUSED (')).length;
+  const heartbeats = all.filter((line) => line.includes('AUTO-CLEAR STILL REFUSED')).length;
+  const spent = all.filter((line) => line.includes('REFUSAL LOG BUDGET SPENT')).length;
+  return { refusals, heartbeats, spent, used: 2 * refusals + heartbeats };
+}
+const allLines = (memRoot) => fs.readFileSync(path.join(memRoot, '.daemon-errors.log'), 'utf8')
+  .split('\n').filter(Boolean);
+
+test('a held refusal stops logging at the cycle budget, with one final line', () => withRunner(({ runner, clock }) => {
   runner._noteSubmissionRefusal(CODE);
-  for (let i = 0; i < REFUSAL_HEARTBEAT_MAX_LINES + 5; i += 1) {
+  for (let i = 0; i < REFUSAL_LOG_LINES_PER_CYCLE + 10; i += 1) {
     clock.ms += REFUSAL_HEARTBEAT_MS;
     runner._noteSubmissionRefusal(CODE);
   }
-  const all = lines();
-  assert.equal(all.length, 1 + REFUSAL_HEARTBEAT_MAX_LINES);
-  assert.match(all[all.length - 1], /; last heartbeat for this cycle"$/);
+  const use = budgetUse(allLines(runner.memRoot));
+  assert.equal(use.heartbeats, REFUSAL_LOG_LINES_PER_CYCLE - 2);
+  assert.equal(use.used, REFUSAL_LOG_LINES_PER_CYCLE);
+  assert.equal(use.spent, 1);
 }));
 
-test('codes that alternate within one cycle share its heartbeat budget', () => withRunner(({ runner, clock, lines }) => {
+test('codes that alternate within one cycle share its one budget', () => withRunner(({ runner, clock }) => {
   for (const code of ['code-a', 'code-b', 'code-a']) {
     runner._noteSubmissionRefusal(code);
     for (let i = 0; i < 20; i += 1) {
@@ -113,8 +125,31 @@ test('codes that alternate within one cycle share its heartbeat budget', () => w
       runner._noteSubmissionRefusal(code);
     }
   }
-  const heartbeats = lines().filter((line) => line.includes('STILL REFUSED'));
-  assert.equal(heartbeats.length, REFUSAL_HEARTBEAT_MAX_LINES);
-  assert.equal(heartbeats.filter((line) => line.includes('last heartbeat for this cycle')).length, 1);
-  assert.equal(lines().filter((line) => line.includes('AUTO-CLEAR REFUSED')).length, 3, 'each code change prints once');
+  const use = budgetUse(allLines(runner.memRoot));
+  assert.ok(use.used <= REFUSAL_LOG_LINES_PER_CYCLE, `used ${use.used}`);
+  assert.equal(use.spent, 1);
+}));
+
+test('codes flipping on every tick for 1,000 ticks stay within the budget', () => withRunner(({ runner, clock }) => {
+  for (let tick = 0; tick < 1000; tick += 1) {
+    runner._noteSubmissionRefusal(tick % 2 === 0 ? 'code-a' : 'code-b');
+    clock.ms += 100;
+  }
+  const all = allLines(runner.memRoot);
+  const use = budgetUse(all);
+  assert.equal(use.refusals, REFUSAL_LOG_LINES_PER_CYCLE / 2);
+  assert.equal(use.used, REFUSAL_LOG_LINES_PER_CYCLE);
+  assert.equal(use.spent, 1);
+  assert.equal(all.length, REFUSAL_LOG_LINES_PER_CYCLE / 2 + 1);
+}));
+
+test('a new cycle gets a fresh budget', () => withRunner(({ runner, clock }) => {
+  for (let tick = 0; tick < 100; tick += 1) {
+    runner._noteSubmissionRefusal(tick % 2 === 0 ? 'code-a' : 'code-b');
+    clock.ms += 100;
+  }
+  runner.lastCoreResult = { state: { cycle_id: 'cycle-34' } };
+  runner._noteSubmissionRefusal('code-a');
+  const last = allLines(runner.memRoot).at(-1);
+  assert.match(last, /AUTO-CLEAR REFUSED \(code-a\)/);
 }));

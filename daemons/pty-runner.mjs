@@ -517,8 +517,9 @@ const REFRESH_ALERT_STALL_LOG_MS = 30_000;
 const REFRESH_ALERT_REWRITE_MS = 60 * 60_000;
 // A refusal that holds logs once when it starts, then once per this interval.
 export const REFUSAL_HEARTBEAT_MS = 10 * 60_000;
-// At most this many heartbeat lines for one cycle, whatever its codes (6 h at 10 min).
-export const REFUSAL_HEARTBEAT_MAX_LINES = 36;
+// Log lines one cycle may spend on refusals and heartbeats together, whatever
+// its codes; one more line then says the budget is spent.
+export const REFUSAL_LOG_LINES_PER_CYCLE = 40;
 // Key-downs that put nothing in the composer and change none of its text: a modifier or lock key pressed
 // alone with no character (the Ctrl of a Ctrl+C that Windows Terminal keeps for its own copy, the Alt of
 // Alt+Tab, the Shift before a capital) and Shift+Tab, which Claude Code reads as the permission-mode
@@ -6645,13 +6646,30 @@ export class ManagedPtyRunner {
   _noteSubmissionRefusal(code, detail = null) {
     const now = this.now().getTime();
     const cycle = this.lastCoreResult?.state?.cycle_id ?? 'none';
-    // The heartbeat line budget belongs to the cycle: codes that alternate
-    // within one cycle share it. A new code (or cycle) starts the age and the
-    // tick count over and prints again.
+    // ONE log budget per cycle (a missing cycle_id is one bucket) covers every
+    // line this path writes: each refusal's event and line, and each
+    // heartbeat. Codes that alternate on every tick would otherwise write two
+    // lines a tick. When the budget is spent, one final line says so and the
+    // cycle writes nothing more. A new code starts only the age and the tick
+    // count over.
     if (this._refusalCycle !== cycle) {
       this._refusalCycle = cycle;
-      this._refusalHeartbeats = 0;
+      this._refusalLines = 0;
+      this._refusalBudgetSpent = false;
     }
+    const spend = (lines) => {
+      if (this._refusalLines + lines <= REFUSAL_LOG_LINES_PER_CYCLE) {
+        this._refusalLines += lines;
+        return true;
+      }
+      if (!this._refusalBudgetSpent) {
+        this._refusalBudgetSpent = true;
+        appendDaemonErrorLog(this.memRoot, fs, 'pty-runner',
+          `AUTO-CLEAR REFUSAL LOG BUDGET SPENT (${REFUSAL_LOG_LINES_PER_CYCLE} lines) for cycle=${cycle}; `
+          + 'nothing more is logged for this cycle; still retrying each tick');
+      }
+      return false;
+    };
     const key = `${cycle} ${code}`;
     const fresh = this._refusalKey !== key;
     if (fresh) {
@@ -6664,20 +6682,20 @@ export class ManagedPtyRunner {
     if (this._lastRefusalPrinted === code && !fresh) {
       // Still refused: one line every REFUSAL_HEARTBEAT_MS with its age, so a
       // wait of hours never reads as silence (one seat logged a single line
-      // and then nothing for 41 h), up to REFUSAL_HEARTBEAT_MAX_LINES a cycle.
-      if (now - this._refusalLoggedAt >= REFUSAL_HEARTBEAT_MS
-        && this._refusalHeartbeats < REFUSAL_HEARTBEAT_MAX_LINES) {
+      // and then nothing for 41 h), within the cycle's budget.
+      if (now - this._refusalLoggedAt >= REFUSAL_HEARTBEAT_MS) {
         this._refusalLoggedAt = now;
-        this._refusalHeartbeats += 1;
-        const last = this._refusalHeartbeats === REFUSAL_HEARTBEAT_MAX_LINES;
-        appendDaemonErrorLog(this.memRoot, fs, 'pty-runner',
-          `AUTO-CLEAR STILL REFUSED (${code}) for ${Math.round((now - this._refusalSince) / 60_000)} min, `
-          + `${this._refusalTicks} ticks, cycle=${cycle}; retrying each tick`
-          + (last ? '; last heartbeat for this cycle' : ''));
+        if (spend(1)) {
+          appendDaemonErrorLog(this.memRoot, fs, 'pty-runner',
+            `AUTO-CLEAR STILL REFUSED (${code}) for ${Math.round((now - this._refusalSince) / 60_000)} min, `
+            + `${this._refusalTicks} ticks, cycle=${cycle}; retrying each tick`);
+        }
       }
       return;
     }
     this._lastRefusalPrinted = code;
+    // The event and the line below are two lines of the cycle's budget.
+    if (!spend(2)) return;
     // After the ack, a refusal that names only its code cannot say which
     // composer flag was stuck (#78): attach the ownership snapshot, first, so
     // the line bound never cuts it.
