@@ -1005,10 +1005,10 @@ const REGISTRY = 'daemons/semantic-search/namespace-registry.json';
 test('v8 manifest identity pins the recut population', () => {
   const manifest = readManifest();
   assert.equal(manifest.schema, 'FleetBaselineManifest/v8');
-  assert.equal(manifest.baseline_id, 'aigent-os-2026-12-05-dda35e54');
+  assert.equal(manifest.baseline_id, 'aigent-os-2026-12-05-ac45bcb0');
   assert.equal(
     manifest.public_product_commit,
-    'dda35e546dfd0660e83761b090c2c076319a1f68',
+    'ac45bcb060a03ee5ebca6ab9265e16e91e7a2975',
   );
   assert.ok(
     manifest.baseline_id.endsWith(manifest.public_product_commit.slice(0, 8)),

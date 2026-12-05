@@ -1,7 +1,7 @@
 {
   "schema": "FleetBaselineManifest/v8",
-  "baseline_id": "aigent-os-2026-12-05-dda35e54",
-  "public_product_commit": "dda35e546dfd0660e83761b090c2c076319a1f68",
+  "baseline_id": "aigent-os-2026-12-05-ac45bcb0",
+  "public_product_commit": "ac45bcb060a03ee5ebca6ab9265e16e91e7a2975",
   "notes": [
     "Every sha256 below is the blob at public_product_commit. .gitattributes forces eol=lf, so an installed tree's bytes match on every platform.",
     "Population rule: every executable .claude/settings.json.template wires as a hook or statusLine, plus the entry points install.sh names by path (managed runner, its dependency root, managed launcher), the settings template, the post-compact rule, and the system kernel root.",
@@ -79,7 +79,8 @@
     "v8 recut for the operator settle wait before a clear (0aa5bb68): pins that moved: daemons/pty-runner.mjs. the runner does not prepare an acknowledged clear while the last operator byte to the child is younger than 1 s or has no output after it (3 s then), for 15 s per cycle at the most, so the wipe is not read in one piece with a paste Every other hash was recomputed from this baseline's commit and found unchanged. Recomputed: 39 pinned, 39 matching, 0 missing; no pin was added or removed. public_product_commit names that commit, so the merge that lands this baseline must be a normal merge, never a squash.",
     "v8 recut for the ack notice with no runner (4be60532): pins that moved: daemons/capsule-nudge.mjs. the Stop leg stays silent on an install where no refresh runner has ever run (no cycle file), so the operator does not see \"Stop hook reported a problem\" on their first capsule. A stalled cycle still gets its notice. Every other hash was recomputed from this baseline's commit and found unchanged. Recomputed: 39 pinned, 39 matching, 0 missing; no pin was added or removed. public_product_commit names that commit, so the merge that lands this baseline must be a normal merge, never a squash.",
     "v8 recut for the composer wedge (713ce225): pins that moved: daemons/pty-runner.mjs. the kitty keyboard flags reply read in one piece no longer taints the composer, the runner's own landed wake marks it empty, and a held refusal logs every 10 min, per cycle and code, capped.",
-    "v8 recut for the composer wedge (dda35e54): pins that moved: daemons/pty-runner.mjs. the refusal heartbeat budget is per cycle, not per code; a code change resets only its age and ticks."
+    "v8 recut for the composer wedge (dda35e54): pins that moved: daemons/pty-runner.mjs. the refusal heartbeat budget is per cycle, not per code; a code change resets only its age and ticks.",
+    "v8 recut for the composer wedge (ac45bcb0): pins that moved: daemons/pty-runner.mjs. one log budget per cycle covers refusals and heartbeats; a spent budget logs one final line."
   ],
   "required_files": {
     "daemons/statusline-ctx.sh": "dbe2b7c9625aff8eebab072ce92abf4f02fce5a6f791cdb573191c4619648d19",
@@ -104,7 +105,7 @@
     "daemons/sessionend-flush.mjs": "d78b4c848f3be48e6eeaedaeb4fc1126803428fb1c9ab0f82b50363ee9e59974",
     ".claude/settings.json.template": "9bcf179bb03cd91cd71a8863e75309c36bc350f7926aaa50ad3c40d7840e483e",
     "system/00_identity.md": "593db8cc6acff24e6fb46e2afaf37b2d47d7b571d70b745a8dc6ac322a15d5b9",
-    "daemons/pty-runner.mjs": "7df88ded7b4ef50f94656d858b0fef724584fec16b6e1beb4dc2778032bfff4e",
+    "daemons/pty-runner.mjs": "80687d8bc365714e7e681d4c9ebe1dbf2585a69327165cefc0ea036b4274afd3",
     "daemons/auto-clear-transport.mjs": "ff6c862edb038efe202acdca595be911c5b00bb0f28d52ae6cfb42916be38c4a",
     "daemons/lifecycle-common.mjs": "0ceba10b4153ab65f692a725ca9883e679d3f119c9bf15681cdcfb7990dcc2e9",
     "daemons/memory_root.py": "ee70f76e914b1c5abc4691e0c0c62b57eae7361e14275a58b83f5d56498d1a99",
