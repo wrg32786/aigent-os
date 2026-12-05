@@ -481,6 +481,9 @@ const TERMINAL_REPORT_RESPONSES = [
 // same bytes CAN be typed (Escape, then "[?1u"), so the reply counts as a
 // report only when the whole sequence arrived in one read, as a terminal's
 // answer does; typed bytes arrive one keystroke per read.
+// shortcut: an unbracketed paste of exactly ESC[?<n>u into an empty composer
+// also arrives in one read and reads as a reply; narrow this to the startup
+// query window if that ever matters.
 const KITTY_FLAGS_REPLY = new RegExp(`^${ESC}\\[\\?\\d+u$`);
 
 // win32-input-mode (DECSET 9001, CLI-toggled by the client app, e.g. VS
@@ -514,7 +517,7 @@ const REFRESH_ALERT_STALL_LOG_MS = 30_000;
 const REFRESH_ALERT_REWRITE_MS = 60 * 60_000;
 // A refusal that holds logs once when it starts, then once per this interval.
 export const REFUSAL_HEARTBEAT_MS = 10 * 60_000;
-// At most this many heartbeat lines for one cycle and code (6 h at 10 min).
+// At most this many heartbeat lines for one cycle, whatever its codes (6 h at 10 min).
 export const REFUSAL_HEARTBEAT_MAX_LINES = 36;
 // Key-downs that put nothing in the composer and change none of its text: a modifier or lock key pressed
 // alone with no character (the Ctrl of a Ctrl+C that Windows Terminal keeps for its own copy, the Alt of
@@ -6642,8 +6645,13 @@ export class ManagedPtyRunner {
   _noteSubmissionRefusal(code, detail = null) {
     const now = this.now().getTime();
     const cycle = this.lastCoreResult?.state?.cycle_id ?? 'none';
-    // A held refusal is timed per cycle and per code: a new cycle or a new code
-    // starts the age, the tick count and the line cap over, and prints again.
+    // The heartbeat line budget belongs to the cycle: codes that alternate
+    // within one cycle share it. A new code (or cycle) starts the age and the
+    // tick count over and prints again.
+    if (this._refusalCycle !== cycle) {
+      this._refusalCycle = cycle;
+      this._refusalHeartbeats = 0;
+    }
     const key = `${cycle} ${code}`;
     const fresh = this._refusalKey !== key;
     if (fresh) {
@@ -6651,7 +6659,6 @@ export class ManagedPtyRunner {
       this._refusalSince = now;
       this._refusalLoggedAt = now;
       this._refusalTicks = 0;
-      this._refusalHeartbeats = 0;
     }
     this._refusalTicks += 1;
     if (this._lastRefusalPrinted === code && !fresh) {

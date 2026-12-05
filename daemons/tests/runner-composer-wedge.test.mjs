@@ -104,3 +104,17 @@ test('heartbeats stop at the per-cycle cap, and the last one says so', () => wit
   assert.equal(all.length, 1 + REFUSAL_HEARTBEAT_MAX_LINES);
   assert.match(all[all.length - 1], /; last heartbeat for this cycle"$/);
 }));
+
+test('codes that alternate within one cycle share its heartbeat budget', () => withRunner(({ runner, clock, lines }) => {
+  for (const code of ['code-a', 'code-b', 'code-a']) {
+    runner._noteSubmissionRefusal(code);
+    for (let i = 0; i < 20; i += 1) {
+      clock.ms += REFUSAL_HEARTBEAT_MS;
+      runner._noteSubmissionRefusal(code);
+    }
+  }
+  const heartbeats = lines().filter((line) => line.includes('STILL REFUSED'));
+  assert.equal(heartbeats.length, REFUSAL_HEARTBEAT_MAX_LINES);
+  assert.equal(heartbeats.filter((line) => line.includes('last heartbeat for this cycle')).length, 1);
+  assert.equal(lines().filter((line) => line.includes('AUTO-CLEAR REFUSED')).length, 3, 'each code change prints once');
+}));
