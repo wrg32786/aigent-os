@@ -49,7 +49,7 @@ See `~/.claude/skills/meta-improve/SKILL.md` for full rules.
 
 ## Related
 
-- `<memory root>/DREAM_LOG.md` (`vault/memory/DREAM_LOG.md` on a stock install) — improvement proposals (source)
+- `<memory root>/DREAM_LOG.md` (`vault/memory/DREAM_LOG.md` on a stock install): improvement proposals (source)
 - `../STATE_EVENTS.jsonl` — event log (merge/rejection events written here)
 - `../SELF_MODEL.json` — improvement cycle counter and applied improvements
 - [[Meta-aigent-OS Doctrine]] — governing doctrine

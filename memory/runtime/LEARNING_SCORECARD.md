@@ -91,7 +91,7 @@ Updated monthly. Data sources listed per metric. See [[concepts/Cognitive Archit
 
 ## Connections
 
-- [[memory/DREAM_LOG]] — dream candidate adoption tracked here
+- [[memory/DREAM_LOG]]: dream candidate adoption tracked here
 - [[memory/runtime/BELIEF_STATE.jsonl]] — belief revision accuracy source
 - [[memory/runtime/LESSONS.jsonl]] — learning input
 - [[memory/FAILURE_MODES.md]] — failure recurrence source
