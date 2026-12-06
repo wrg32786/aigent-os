@@ -37,6 +37,10 @@ make_fixture() {
   cp "$ROOT/install.sh" "$source/install.sh"
   printf '# Identity\n' > "$source/system/00_identity.md"
   printf '# Claude source\n' > "$source/CLAUDE.md"
+  # The kernel entry and the CLAUDE.md template an install needs.
+  mkdir -p "$source/templates" "$source/.claude/rules"
+  printf '# Template source\n' > "$source/templates/CLAUDE.md"
+  printf '# Kernel source\n' > "$source/.claude/rules/aigent-os-kernel.md"
   for ((index = 1; index <= SKILL_COUNT; index += 1)); do
     name="$(printf 'skill-%02d' "$index")"
     mkdir -p "$source/skills/$name"
@@ -332,11 +336,11 @@ printf '[11/%d] protocol line injection: refused by name, payload never reached 
 assert_refused 'doublestar' 'but not' \
   '{"schema":"OperatorOwnedPaths/v1","paths":[".claude/skills/**/SKILL.md"]}'
 assert_refused 'rewritten' 'rewritten by the installer' \
-  '{"schema":"OperatorOwnedPaths/v1","paths":["CLAUDE.md"]}'
+  '{"schema":"OperatorOwnedPaths/v1","paths":[".gitignore"]}'
 # R1 LOW-1: a glob that COVERS a rewritten path must refuse too, not just the
 # exact string.
 assert_refused 'rewritten-glob' 'rewritten by the installer' \
-  '{"schema":"OperatorOwnedPaths/v1","paths":["CLAUDE.*"]}'
+  '{"schema":"OperatorOwnedPaths/v1","paths":[".claude/settings.*"]}'
 assert_refused 'empty-path' 'declares an empty path' \
   '{"schema":"OperatorOwnedPaths/v1","paths":[""]}'
 assert_refused 'dot-segment' 'empty or . path segment' \

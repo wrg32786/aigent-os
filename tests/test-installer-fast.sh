@@ -111,6 +111,12 @@ make_fixture() {
   printf 'runtime seed\n' > "$source/memory/runtime/RUNTIME_SEED.md"
   printf '# Identity\n' > "$source/system/00_identity.md"
   printf '# Claude source\n' > "$source/CLAUDE.md"
+  # The kernel entry and the CLAUDE.md template an install needs.
+  mkdir -p "$source/templates" "$source/.claude/rules"
+  printf '# Template source\n' > "$source/templates/CLAUDE.md"
+  printf '# Kernel source\n' > "$source/.claude/rules/aigent-os-kernel.md"
+  mkdir -p "$source/vault/concepts"
+  printf 'new note\n' > "$source/vault/concepts/Self-Improving CLAUDE.md.md"
   printf '%s\n' '---' 'name: demo' '---' > "$source/skills/demo/SKILL.md"
   printf '%s\n' '---' 'name: scout' 'tools: [Read]' '---' > "$source/vault/agents/scout.md"
   printf '# critical\n' > "$source/.claude/rules/post-compact-critical.md"
@@ -147,7 +153,8 @@ make_symlink() {
   # symlink-guard tests exist to catch elsewhere, reintroduced by accident.
   ln -s "$dest" "$link" 2>/dev/null || true
   if [[ ! -L "$link" ]]; then
-    rm -f "$link"
+    # Git Bash's plain ln -s copies a directory instead of linking it.
+    rm -rf "$link"
     MSYS=winsymlinks ln -s "$dest" "$link" || true
   fi
   [[ -L "$link" ]] || { printf 'FAIL: could not create a real symlink at %s (even with MSYS=winsymlinks)\n' "$link" >&2; exit 1; }
@@ -190,14 +197,240 @@ json_valid "$TARGET/.claude/settings.json"
 grep -F "$TARGET_CANON" "$TARGET/.claude/settings.json" >/dev/null
 printf '[2/%d] copy install with spaced path: ok\n' "$TOTAL"
 
-# ── 3. Rerun refreshes one managed block ─────────────────────────────────────
-(
-  cd "$FIXTURE"
-  bash install.sh "$TARGET" --no-deps >/dev/null
-)
-test "$(grep -c '<!-- aigent-os:start -->' "$TARGET/CLAUDE.md")" -eq 1
+# ── 3. Rerun keeps the operator's CLAUDE.md and refreshes the kernel ─────────
+rerun_install() { ( cd "$FIXTURE"; bash install.sh "$TARGET" --no-deps ) > "$WORK/rerun.out"; }
+sha256_file() {
+  if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | cut -d' ' -f1
+  else shasum -a 256 "$1" | cut -d' ' -f1; fi
+}
+# Every path (directories and links included) and every file's checksum.
+snapshot_tree() { ( cd "$1" && find . | LC_ALL=C sort && find . -type f -exec cksum {} + | LC_ALL=C sort ); }
+# Runs the installer, expects it to stop with exactly this error, and expects
+# no path or byte in the target to have changed.
+expect_refusal() {
+  local message="$1"
+  snapshot_tree "$TARGET" > "$WORK/target.before"
+  if ( cd "$FIXTURE"; bash install.sh "$TARGET" --no-deps >/dev/null 2>"$WORK/refusal.err" ); then
+    printf 'not refused: %s\n' "$message" >&2; exit 1
+  fi
+  printf '\n  ERROR: %s\n\n' "$message" | cmp -s - "$WORK/refusal.err"
+  snapshot_tree "$TARGET" | cmp -s "$WORK/target.before" -
+}
+TARGET_CANON="$(cd "$TARGET" && pwd -P)"
+SRC_CANON="$(cd "$FIXTURE" && pwd -P)"
+rerun_install
 test "$(grep -c '# aigent-os:generated-state:start' "$TARGET/.gitignore")" -eq 1
-printf '[3/%d] rerun refreshes single managed block: ok\n' "$TOTAL"
+#   seed: CLAUDE.md comes from templates/CLAUDE.md, never the checkout's own
+#   CLAUDE.md, and the kernel is written whole.
+cmp -s "$FIXTURE/templates/CLAUDE.md" "$TARGET/CLAUDE.md"
+! cmp -s "$FIXTURE/CLAUDE.md" "$TARGET/CLAUDE.md"
+cmp -s "$FIXTURE/.claude/rules/aigent-os-kernel.md" "$TARGET/.claude/rules/aigent-os-kernel.md"
+#   kept edit: CLAUDE.md is the operator's and survives a rerun byte for byte.
+printf '# Mine\nline' > "$TARGET/CLAUDE.md"
+cp "$TARGET/CLAUDE.md" "$WORK/claude.mine"
+rerun_install
+cmp -s "$WORK/claude.mine" "$TARGET/CLAUDE.md"
+grep -qxF '  [keep] CLAUDE.md is yours and was not changed' "$WORK/rerun.out"
+#   MUST 2, create-only seed: the seeding primitive never overwrites a file
+#   that exists by the time it writes, which is what keeps an edit saved
+#   between the installer's check and its write.
+(
+  fail() { return 1; }
+  eval "$(sed -n '/^publish_new_file() {/,/^}/p' "$FIXTURE/install.sh")"
+  eval "$(sed -n '/^unsafeRawCreateProcedureFile() {/,/^}/p' "$FIXTURE/install.sh")"
+  printf 'saved meanwhile\n' > "$WORK/seed.dst"
+  unsafeRawCreateProcedureFile "$FIXTURE/templates/CLAUDE.md" "$WORK/seed.dst" "test: create-only seed"
+  test "$RAW_CREATED" -eq 0
+  test "$(cat "$WORK/seed.dst")" = 'saved meanwhile'
+  rm "$WORK/seed.dst"
+  unsafeRawCreateProcedureFile "$FIXTURE/templates/CLAUDE.md" "$WORK/seed.dst" "test: create-only seed"
+  test "$RAW_CREATED" -eq 1
+  cmp -s "$FIXTURE/templates/CLAUDE.md" "$WORK/seed.dst"
+)
+#   quarantine: each kernel edit is saved under a name mktemp reserved, then
+#   replaced; two edits under one fixed stamp leave two saved copies.
+KERNEL_T="$TARGET/.claude/rules/aigent-os-kernel.md"
+SAVED_GLOB="$TARGET/.aigent/quarantine/.claude/rules/aigent-os-kernel.md.20260102T000000Z"
+for edit in 'first edit' 'second edit'; do
+  printf '%s\n' "$edit" >> "$KERNEL_T"
+  ( cd "$FIXTURE"; AIGENT_INSTALL_STAMP=20260102T000000Z bash install.sh "$TARGET" --no-deps ) > "$WORK/rerun.out"
+  cmp -s "$FIXTURE/.claude/rules/aigent-os-kernel.md" "$KERNEL_T"
+done
+test "$(ls "$SAVED_GLOB".* | wc -l)" -eq 2
+test "$(grep -lx 'first edit' "$SAVED_GLOB".* | wc -l)" -eq 1
+test "$(grep -lx 'second edit' "$SAVED_GLOB".* | wc -l)" -eq 1
+#   MUST 1, staging: a fixed name planted next to the kernel (here a hard link
+#   to the operator's CLAUDE.md) is never written, a hard link to the old
+#   kernel is not written through, and no staging file is left behind.
+ln "$TARGET/CLAUDE.md" "$TARGET/.claude/rules/aigent-os-kernel.md.new"
+ln "$KERNEL_T" "$WORK/kernel.hardlink"
+printf 'third edit\n' >> "$KERNEL_T"
+rerun_install
+cmp -s "$WORK/claude.mine" "$TARGET/CLAUDE.md"
+grep -qx 'third edit' "$WORK/kernel.hardlink"
+cmp -s "$FIXTURE/.claude/rules/aigent-os-kernel.md" "$KERNEL_T"
+test -z "$(ls -A "$TARGET/.claude/rules" | grep '^\.aigent-os-kernel\.' || true)"
+rm "$TARGET/.claude/rules/aigent-os-kernel.md.new" "$WORK/kernel.hardlink"
+#   detection: older copies are named, never written: a listed CLAUDE.md, a
+#   listed Self-Improving note, and a CLAUDE.md with an old start marker.
+OLD_CLAUDE="$WORK/claude.old"
+printf '<!-- aigent-os:start -->\n# old kernel\n\n<!-- aigent-os:end -->\n' > "$OLD_CLAUDE"
+OLD_NOTE="$WORK/note.old"
+printf 'old note\n' > "$OLD_NOTE"
+NOTE_REL='vault/concepts/Self-Improving CLAUDE.md.md'
+NOTE_REVIEW="  [info] $NOTE_REL may be an older copy that sends learned rules to system/ files. Review it and update it by hand from the current aigent-OS copy. It was not changed."
+{
+  printf '%s  CLAUDE.md\n' "$(sha256_file "$OLD_CLAUDE")"
+  printf '%s  %s\n' "$(sha256_file "$OLD_NOTE")" "$NOTE_REL"
+} > "$FIXTURE/scripts/superseded-shipped.sha256"
+CLAUDE_REVIEW='  [info] CLAUDE.md may contain an older aigent-os kernel; the kernel now loads from .claude/rules/aigent-os-kernel.md. Review it and delete the old kernel text by hand. CLAUDE.md was not changed.'
+cp "$OLD_CLAUDE" "$TARGET/CLAUDE.md"
+cp "$OLD_NOTE" "$TARGET/$NOTE_REL"
+rerun_install
+cmp -s "$OLD_CLAUDE" "$TARGET/CLAUDE.md"
+cmp -s "$OLD_NOTE" "$TARGET/$NOTE_REL"
+grep -qxF "$CLAUDE_REVIEW" "$WORK/rerun.out"
+grep -qxF "$NOTE_REVIEW" "$WORK/rerun.out"
+{ printf 'my rule\n\n'; cat "$OLD_CLAUDE"; } > "$TARGET/CLAUDE.md"
+cp "$TARGET/CLAUDE.md" "$WORK/claude.kept"
+rerun_install
+cmp -s "$WORK/claude.kept" "$TARGET/CLAUDE.md"
+grep -qxF "$CLAUDE_REVIEW" "$WORK/rerun.out"
+#   SHOULD 6, in-place: the note's review line prints in an in-place install too.
+cp "$FIXTURE/$NOTE_REL" "$WORK/note.fixture"
+cp "$OLD_NOTE" "$FIXTURE/$NOTE_REL"
+( cd "$FIXTURE"; bash install.sh --no-deps ) > "$WORK/inplace.out"
+grep -qxF "$NOTE_REVIEW" "$WORK/inplace.out"
+cp "$WORK/note.fixture" "$FIXTURE/$NOTE_REL"
+rm "$FIXTURE/scripts/superseded-shipped.sha256"
+#   MUST 3, preflight: a missing kernel source, or any folder on a write path
+#   that is a symlink or a file, stops the install before anything is written.
+mv "$FIXTURE/.claude/rules/aigent-os-kernel.md" "$WORK/kernel.aside"
+expect_refusal "the kernel entry $SRC_CANON/.claude/rules/aigent-os-kernel.md is missing from this checkout. Nothing in the project was changed."
+mv "$WORK/kernel.aside" "$FIXTURE/.claude/rules/aigent-os-kernel.md"
+ELSEWHERE="$WORK/elsewhere"
+mkdir -p "$ELSEWHERE"
+mv "$TARGET/.claude/rules" "$WORK/rules.aside"
+make_symlink "$ELSEWHERE" "$TARGET/.claude/rules"
+expect_refusal "refusing to write through symlink: $TARGET_CANON/.claude/rules. Nothing in the project was changed."
+test -z "$(ls -A "$ELSEWHERE")"
+rm -f "$TARGET/.claude/rules"
+mv "$WORK/rules.aside" "$TARGET/.claude/rules"
+mv "$TARGET/vault/concepts" "$WORK/concepts.aside"
+make_symlink "$ELSEWHERE" "$TARGET/vault/concepts"
+expect_refusal "refusing to write through symlink: $TARGET_CANON/vault/concepts. Nothing in the project was changed."
+rm -f "$TARGET/vault/concepts"
+mv "$WORK/concepts.aside" "$TARGET/vault/concepts"
+mv "$TARGET/.claude" "$WORK/claude-dir.aside"
+printf 'not a folder\n' > "$TARGET/.claude"
+expect_refusal "$TARGET_CANON/.claude is not a directory. Nothing in the project was changed."
+rm "$TARGET/.claude"
+mv "$WORK/claude-dir.aside" "$TARGET/.claude"
+#   MUST 1, round 7, publish: a source that cannot be read (missing, or a
+#   folder) publishes nothing, leaves no staged file, and the reason-gated
+#   create stops the install; an existing destination is kept.
+(
+  eval "$(sed -n '/^publish_new_file() {/,/^}/p' "$FIXTURE/install.sh")"
+  PUB="$WORK/publish"
+  mkdir -p "$PUB"
+  rc=0; publish_new_file "$WORK/no-such-source" "$PUB/dst" || rc=$?
+  test "$rc" -eq 2
+  rc=0; publish_new_file "$PUB" "$PUB/dst" || rc=$?
+  test "$rc" -eq 2
+  test ! -e "$PUB/dst"
+  test -z "$(ls -A "$PUB")"
+  mkdir "$PUB/dst"
+  rc=0; publish_new_file "$FIXTURE/templates/CLAUDE.md" "$PUB/dst" || rc=$?
+  test "$rc" -eq 1
+  test -z "$(ls -A "$PUB/dst")"
+  rmdir "$PUB/dst"
+  printf 'theirs\n' > "$PUB/dst"
+  rc=0; publish_new_file "$FIXTURE/templates/CLAUDE.md" "$PUB/dst" || rc=$?
+  test "$rc" -eq 1
+  test "$(cat "$PUB/dst")" = 'theirs'
+  rm "$PUB/dst"
+  rc=0; publish_new_file "$FIXTURE/templates/CLAUDE.md" "$PUB/dst" || rc=$?
+  test "$rc" -eq 0
+  cmp -s "$FIXTURE/templates/CLAUDE.md" "$PUB/dst"
+  test "$(ls -A "$PUB")" = 'dst'
+)
+if (
+  fail() { exit 1; }
+  eval "$(sed -n '/^publish_new_file() {/,/^}/p' "$FIXTURE/install.sh")"
+  eval "$(sed -n '/^unsafeRawCreateProcedureFile() {/,/^}/p' "$FIXTURE/install.sh")"
+  unsafeRawCreateProcedureFile "$WORK/no-such-source" "$WORK/publish/created" "test: unreadable source"
+); then
+  printf 'an unreadable source did not stop the create\n' >&2; exit 1
+fi
+test ! -e "$WORK/publish/created"
+#   MUST 2, round 7, quarantine of other trusted files: each differing hook is
+#   saved under a mktemp name and checked before the rename replaces it (a hard
+#   link to the old hook keeps its bytes); if no verified copy can be saved,
+#   the install stops and the hook is left as it was.
+HOOK_T="$TARGET/hooks/example-hook.sh"
+HOOK_SAVED="$TARGET/.aigent/quarantine/hooks/example-hook.sh.20260103T000000Z"
+for edit in 'hook edit one' 'hook edit two'; do
+  printf '# %s\n' "$edit" >> "$HOOK_T"
+  ( cd "$FIXTURE"; AIGENT_INSTALL_STAMP=20260103T000000Z bash install.sh "$TARGET" --no-deps ) > "$WORK/rerun.out"
+  cmp -s "$FIXTURE/hooks/example-hook.sh" "$HOOK_T"
+done
+test "$(ls "$HOOK_SAVED".* | wc -l)" -eq 2
+test "$(grep -lx '# hook edit one' "$HOOK_SAVED".* | wc -l)" -eq 1
+test "$(grep -lx '# hook edit two' "$HOOK_SAVED".* | wc -l)" -eq 1
+#   regression, round 8: a replaced file keeps the mode it had installed (the
+#   launcher is shipped 644 and made executable at install). Checked where
+#   chmod takes effect; Git Bash ignores +x on a file without a shebang.
+printf 'plain tool\n' > "$FIXTURE/scripts/run-me"
+rerun_install
+EXEC_T="$TARGET/scripts/run-me"
+chmod +x "$EXEC_T"
+if [[ -x "$EXEC_T" ]]; then
+  printf 'local edit\n' >> "$EXEC_T"
+  rerun_install
+  cmp -s "$FIXTURE/scripts/run-me" "$EXEC_T"
+  test -x "$EXEC_T"
+fi
+rm -f "$FIXTURE/scripts/run-me"
+#   regression, round 9: a changed hook that is read-only is still replaced,
+#   the install succeeds, and the new bytes stay read-only. Checked where
+#   chmod takes effect.
+printf '# read-only edit\n' >> "$HOOK_T"
+chmod a-w "$HOOK_T"
+if [[ ! -w "$HOOK_T" ]]; then
+  rerun_install
+  cmp -s "$FIXTURE/hooks/example-hook.sh" "$HOOK_T"
+  test ! -w "$HOOK_T"
+fi
+chmod u+w "$HOOK_T"
+printf '# linked edit\n' >> "$HOOK_T"
+ln "$HOOK_T" "$WORK/hook.hardlink"
+rerun_install
+grep -qx '# linked edit' "$WORK/hook.hardlink"
+cmp -s "$FIXTURE/hooks/example-hook.sh" "$HOOK_T"
+rm "$WORK/hook.hardlink"
+mv "$TARGET/.aigent/quarantine/hooks" "$WORK/hook-quarantine.aside"
+printf 'not a folder\n' > "$TARGET/.aigent/quarantine/hooks"
+printf '# kept edit\n' >> "$HOOK_T"
+cp "$HOOK_T" "$WORK/hook.before"
+if ( cd "$FIXTURE"; bash install.sh "$TARGET" --no-deps >/dev/null 2>"$WORK/quarantine.err" ); then
+  printf 'a failed quarantine copy did not stop the install\n' >&2; exit 1
+fi
+grep -qF "was kept and not replaced" "$WORK/quarantine.err"
+cmp -s "$WORK/hook.before" "$HOOK_T"
+rm "$TARGET/.aigent/quarantine/hooks"
+mv "$WORK/hook-quarantine.aside" "$TARGET/.aigent/quarantine/hooks"
+rerun_install
+#   MUST 3, round 7, install-source record: staged under a mktemp name, so a
+#   link planted at the old fixed .tmp name is never followed.
+SOURCE_SENTINEL="$WORK/source-sentinel.txt"
+printf 'do not touch\n' > "$SOURCE_SENTINEL"
+make_symlink "$SOURCE_SENTINEL" "$TARGET/.aigent/install-source.json.tmp"
+rerun_install
+test "$(cat "$SOURCE_SENTINEL")" = 'do not touch'
+json_valid "$TARGET/.aigent/install-source.json"
+test -z "$(ls -A "$TARGET/.aigent" | grep '^\.install-source\.' || true)"
+rm -f "$TARGET/.aigent/install-source.json.tmp"
+printf '[3/%d] CLAUDE.md kept, kernel refreshed, staging and seeding atomic, preflight before writes: ok\n' "$TOTAL"
 
 # ── 4. Existing valid settings merged ────────────────────────────────────────
 MERGE_TARGET="$WORK/merge-target"
@@ -331,7 +564,9 @@ BACKUP_TARGET="$WORK/backup-symlink-target"
 )
 BACKUP_SENTINEL="$WORK/backup-sentinel.txt"
 printf 'do not touch\n' > "$BACKUP_SENTINEL"
-make_symlink "$BACKUP_SENTINEL" "$BACKUP_TARGET/.aigent/backups/CLAUDE.md.$BACKUP_STAMP"
+# CLAUDE.md is never backed up now (the installer never rewrites it), so the
+# guarded single-file backup is settings.json's, made on every merge rerun.
+make_symlink "$BACKUP_SENTINEL" "$BACKUP_TARGET/.aigent/backups/settings.json.$BACKUP_STAMP"
 set +e
 BACKUP_OUT="$(cd "$FIXTURE" && AIGENT_INSTALL_STAMP="$BACKUP_STAMP" bash install.sh --target "$BACKUP_TARGET" --no-deps 2>&1)"
 BACKUP_RC=$?

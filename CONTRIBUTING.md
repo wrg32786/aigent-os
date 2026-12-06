@@ -31,7 +31,7 @@ The highest-value contributions, ranked by leverage:
 
 ## How rules get written (META)
 
-Rules in `CLAUDE.md`, `system/`, and `vault/concepts/` follow the META section in `CLAUDE.md`:
+Rules in `CLAUDE.md`, `system/`, and `vault/concepts/` follow the META section in `system/rule-writing.md`:
 
 - Use absolute directives (NEVER / ALWAYS)
 - Lead with why

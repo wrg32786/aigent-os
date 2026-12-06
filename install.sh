@@ -304,14 +304,13 @@ MANAGED_PREFIXES = (
     "docs/", "memory/", "evals/", "launcher/",
     ".claude/skills/", ".claude/agents/", ".claude/rules/",
 )
-MANAGED_EXACT = (".claude/skill-index.json",)
+MANAGED_EXACT = (".claude/skill-index.json", "CLAUDE.md")
 
 # Paths the installer rewrites through a different mechanism entirely: a
 # managed marker block, a JSON merge, or unconditional regeneration. Declaring
 # one would promise a preservation this mechanism cannot deliver, so it is
 # refused instead of accepted and then silently overwritten.
 REWRITTEN = (
-    "CLAUDE.md",
     ".gitignore",
     ".claude/settings.json",
     ".claude/settings.json.template",
@@ -541,7 +540,7 @@ if [[ "$DRY_RUN" -eq 1 ]]; then
     for dir in "${COPY_DIRS[@]}"; do
       [[ -d "$SRC/$dir" ]] && printf '    - copy missing files from %s/\n' "$dir"
     done
-    printf '    - create or refresh the managed aigent-OS block in CLAUDE.md\n'
+    printf '    - write the kernel to .claude/rules/aigent-os-kernel.md; create CLAUDE.md from the template if absent\n'
   else
     printf '    - leave source files in place\n'
   fi
@@ -558,13 +557,61 @@ if [[ "$DRY_RUN" -eq 1 ]]; then
 fi
 
 [[ ! -e "$TARGET" || -d "$TARGET" ]] || fail "target exists and is not a directory: $TARGET"
+
+# The kernel entry is checked before anything is written into the project: an
+# install that cannot put it in place must fail having changed nothing.
+KERNEL_REL=".claude/rules/aigent-os-kernel.md"
+KERNEL_SRC="$SRC/$KERNEL_REL"
+KERNEL_DST="$TARGET/$KERNEL_REL"
+CLAUDE_TEMPLATE="$SRC/templates/CLAUDE.md"
+[[ -f "$KERNEL_SRC" && -r "$KERNEL_SRC" ]] \
+  || fail "the kernel entry $KERNEL_SRC is missing from this checkout. Nothing in the project was changed."
+[[ -f "$CLAUDE_TEMPLATE" && -r "$CLAUDE_TEMPLATE" ]] \
+  || fail "the CLAUDE.md template $CLAUDE_TEMPLATE is missing from this checkout. Nothing in the project was changed."
+# Each folder a CLAUDE.md, kernel or vault-note write goes through must be a
+# real directory or absent, never a file or a symlink.
+dir_chain_problem() {
+  local walked="$TARGET" part IFS='/'
+  for part in $1; do
+    [[ -n "$part" ]] || continue
+    walked="$walked/$part"
+    if [[ -L "$walked" ]]; then printf 'refusing to write through symlink: %s' "$walked"; return 0; fi
+    if [[ -e "$walked" && ! -d "$walked" ]]; then printf '%s is not a directory' "$walked"; return 0; fi
+  done
+}
+if [[ "$MODE" != "in-place" ]]; then
+  for write_dir in ".claude/rules" "vault/concepts"; do
+    chain_problem="$(dir_chain_problem "$write_dir")"
+    [[ -z "$chain_problem" ]] \
+      || fail "$chain_problem. Nothing in the project was changed."
+  done
+  [[ ! -L "$KERNEL_DST" ]] \
+    || fail "refusing to write through symlink: $KERNEL_DST. Nothing in the project was changed."
+  [[ ! -e "$KERNEL_DST" || -f "$KERNEL_DST" ]] \
+    || fail "$KERNEL_DST exists and is not a file. Nothing in the project was changed."
+  [[ ! -L "$TARGET/CLAUDE.md" ]] \
+    || fail "refusing to write through symlink: $TARGET/CLAUDE.md. Nothing in the project was changed."
+fi
+
 mkdir -p "$TARGET"
 
 AIGENT_TMP="$(mktemp -d)"
+KERNEL_STAGED=""
 cleanup() {
   rm -rf "$AIGENT_TMP"
+  [[ -z "$KERNEL_STAGED" ]] || rm -f "$KERNEL_STAGED"
 }
 trap cleanup EXIT INT TERM
+
+# The kernel's staging file is reserved before any project file is copied.
+# mktemp creates it exclusively under a fresh random name, so nothing can be
+# planted or linked there first; the name does not end in .md, so Claude Code
+# never loads it as a rule.
+if [[ "$MODE" != "in-place" ]]; then
+  safe_mkdir_p "$TARGET/.claude/rules" || fail "cannot create $TARGET/.claude/rules (see symlink warning above)"
+  KERNEL_STAGED="$(mktemp "$TARGET/.claude/rules/.aigent-os-kernel.XXXXXX")" \
+    || fail "cannot reserve a staging file in $TARGET/.claude/rules"
+fi
 
 BACKUP_DIR="$TARGET/.aigent/backups"
 safe_mkdir_p "$BACKUP_DIR" || fail "cannot create $BACKUP_DIR (see symlink warning above)"
@@ -600,11 +647,76 @@ is_operator_owned() {
   [[ "$OPERATOR_OWNED_KEEP" == *$'\n'"$relative"$'\n'* ]]
 }
 
+# One create-only publish for every new file. The copy is staged under a mktemp
+# name in the destination's folder, checked against the source, and hard-linked
+# into place; ln fails if the name exists. The staged name is then removed.
+# The file appears complete or not at all, and never replaces one that exists.
+# Returns 0 when it created the file; 1 when anything (a file, a folder, a
+# dangling symlink) already holds the name, checked before ln, which would
+# otherwise put the file inside a folder; and 2 when nothing could be
+# published, with no destination left behind and the reason in PUBLISH_ERROR.
+publish_new_file() {
+  local src="$1" dst="$2" tmp rc=2
+  PUBLISH_ERROR=""
+  [[ ! -e "$dst" && ! -L "$dst" ]] || return 1
+  tmp="$(mktemp "$(dirname -- "$dst")/.aigent-new.XXXXXX" 2>&1)" \
+    || { PUBLISH_ERROR="$tmp"; return 2; }
+  if ! PUBLISH_ERROR="$(cp "$src" "$tmp" 2>&1)"; then
+    :
+  elif ! cmp -s "$src" "$tmp"; then
+    PUBLISH_ERROR="the staged copy of $src does not match it"
+  else
+    if [[ -x "$src" ]]; then chmod 755 "$tmp"; else chmod 644 "$tmp"; fi
+    if PUBLISH_ERROR="$(ln "$tmp" "$dst" 2>&1)"; then
+      rc=0
+    elif [[ -e "$dst" || -L "$dst" ]]; then
+      rc=1
+    fi
+  fi
+  rm -f "$tmp"
+  return "$rc"
+}
+
+# Saves a verified copy of an existing file under a fresh mktemp name in
+# .aigent/quarantine/ and sets QUARANTINED_TO. If it cannot, the install stops
+# and the file is left as it was.
+quarantine_copy() {
+  local file="$1" rel="${1#"$TARGET"/}" dir
+  dir="$QUARANTINE_DIR/$(dirname -- "$rel")"
+  safe_mkdir_p "$dir" || fail "cannot create $dir; $file was kept and not replaced"
+  QUARANTINED_TO="$(mktemp "$dir/$(basename -- "$rel").$STAMP.XXXXXX")" \
+    || fail "cannot reserve a quarantine name for $file; it was kept and not replaced"
+  cp "$file" "$QUARANTINED_TO" && cmp -s "$file" "$QUARANTINED_TO" \
+    || fail "could not save a verified copy of $file; it was kept and not replaced"
+}
+
+# Replaces an existing file by renaming a checked copy over it, so a hard link
+# to the old file is not written through. The replacement keeps the mode the
+# installed file has (an installed launcher stays executable): cp -p carries
+# the old file's mode onto the staged name before the new bytes go in.
+replace_file() {
+  local src="$1" dst="$2" tmp read_only=0
+  tmp="$(mktemp "$(dirname -- "$dst")/.aigent-new.XXXXXX")" || fail "cannot stage a replacement for $dst"
+  # A read-only installed file stays read-only: the staged copy is made
+  # writable for the new bytes and the bit is put back before the rename.
+  [[ -w "$dst" ]] || read_only=1
+  if cp -p "$dst" "$tmp" && chmod u+w "$tmp" && cat "$src" > "$tmp" && cmp -s "$src" "$tmp"; then
+    [[ "$read_only" -eq 0 ]] || chmod u-w "$tmp"
+    mv -f "$tmp" "$dst" && return 0
+  fi
+  rm -f "$tmp"
+  fail "could not replace $dst with the framework copy"
+}
+
 copy_missing_file() {
   local source_file="$1" dest_file="$2" sensitive="${3:-0}"
   if [[ ! -e "$dest_file" ]]; then
     if path_is_symlink_safe "$dest_file"; then
-      cp "$source_file" "$dest_file"
+      # Create-only: a file that appears between the check and the write (an
+      # operator's save, say) is kept, never overwritten.
+      local published=0
+      publish_new_file "$source_file" "$dest_file" || published=$?
+      [[ "$published" -ne 2 ]] || fail "could not copy $source_file to $dest_file: $PUBLISH_ERROR"
     else
       warn_symlink_escape "$dest_file"
     fi
@@ -634,21 +746,15 @@ copy_missing_file() {
     warn_symlink_escape "$dest_file"
     return 0
   fi
-  local quarantine_rel="${dest_file#"$TARGET"/}"
-  local quarantine_dest="$QUARANTINE_DIR/$quarantine_rel.$STAMP"
-  safe_mkdir_p "$QUARANTINE_DIR/$(dirname -- "$quarantine_rel")" || return 0
-  if ! path_is_symlink_safe "$quarantine_dest"; then
-    # The quarantine slot itself is unsafe:
-    # rather than quarantine into or through a symlink, leave the
-    # pre-existing file exactly where it was and say so loudly.
-    warn_symlink_escape "$quarantine_dest"
-    printf '  [skip] could not quarantine %s -- leaving pre-existing file in place\n' "$dest_file"
-    return 0
-  fi
-  cp "$dest_file" "$quarantine_dest"
-  cp "$source_file" "$dest_file"
+  # The original is saved under a fresh name and checked before it is replaced;
+  # if that cannot be done, the install stops with the original in place.
+  # shortcut: an operator save that lands after the copy below and before the
+  # rename is replaced; its bytes are not in the quarantine copy. Closing that
+  # needs an atomic rename-exchange, which is not portable; same race since 19889e8.
+  quarantine_copy "$dest_file"
+  replace_file "$source_file" "$dest_file"
   printf '  [quarantine] %s differed from the framework copy; original saved to %s\n' \
-    "$dest_file" "$quarantine_dest"
+    "$dest_file" "$QUARANTINED_TO"
 }
 
 path_is_excluded() {
@@ -760,6 +866,26 @@ seed_nightly_templates() {
   done
 }
 
+# Files the operator owns once installed (root CLAUDE.md, a shipped vault note)
+# are never written after they exist. A copy an earlier installer wrote is only
+# detected, by its sha256 in scripts/superseded-shipped.sha256, and named.
+SUPERSEDED_LIST="$SRC/scripts/superseded-shipped.sha256"
+sha256_of() {
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "$1" | cut -d' ' -f1
+  else
+    shasum -a 256 "$1" | cut -d' ' -f1
+  fi
+}
+# True when $TARGET/<rel> is byte for byte an earlier shipped copy of <rel>.
+is_superseded_shipped() {
+  local rel="$1" hash
+  [[ -f "$SUPERSEDED_LIST" && -f "$TARGET/$rel" ]] || return 1
+  path_is_symlink_safe "$TARGET/$rel" || return 1
+  hash="$(sha256_of "$TARGET/$rel")" || return 1
+  grep -qxF "$hash  $rel" "$SUPERSEDED_LIST"
+}
+
 if [[ "$MODE" == "copy" ]]; then
   printf '\n  Copying framework files without overwriting user files...\n'
   launcher_shell="$TARGET/launcher/aigent.sh"
@@ -835,16 +961,24 @@ else
   seed_nightly_templates
 fi
 
-# Manage the aigent-OS portion of CLAUDE.md with explicit markers so reruns do
-# not append duplicate copies forever.
-START_MARKER='<!-- aigent-os:start -->'
-END_MARKER='<!-- aigent-os:end -->'
-MANAGED_BLOCK="$AIGENT_TMP/CLAUDE.managed.md"
+# A shipped vault note is never rewritten once it exists. An unedited copy from
+# an earlier version is only named, in either mode, so the operator can update it.
+SELF_IMPROVING_NOTE="vault/concepts/Self-Improving CLAUDE.md.md"
+if is_superseded_shipped "$SELF_IMPROVING_NOTE"; then
+  printf '  [info] %s may be an older copy that sends learned rules to system/ files. Review it and update it by hand from the current aigent-OS copy. It was not changed.\n' \
+    "$SELF_IMPROVING_NOTE"
+fi
 
-unsafeRawProcedureFile() {
-  local source="$1" reason="$2"
-  [[ -n "$reason" ]] || fail "unsafeRawProcedureFile requires a reason"
-  cat "$source"
+# Create-only through publish_new_file: writes nothing when the destination
+# already exists, and stops the install if the copy cannot be published.
+# RAW_CREATED says whether this call created the file.
+unsafeRawCreateProcedureFile() {
+  local source="$1" destination="$2" reason="$3" rc=0
+  [[ -n "$reason" ]] || fail "unsafeRawCreateProcedureFile requires a reason"
+  publish_new_file "$source" "$destination" || rc=$?
+  [[ "$rc" -ne 2 ]] || fail "could not create $destination from $source: $PUBLISH_ERROR"
+  RAW_CREATED=0
+  [[ "$rc" -ne 0 ]] || RAW_CREATED=1
 }
 
 unsafeRawInstallProcedureFile() {
@@ -859,55 +993,71 @@ unsafeRawPromoteProcedureFile() {
   copy_missing_file "$source" "$destination" 1
 }
 
-{
-  printf '%s\n' "$START_MARKER"
-  unsafeRawProcedureFile \
-    "$SRC/CLAUDE.md" \
-    "the framework CLAUDE.md is operator-reviewed multiline procedure text installed verbatim"
-  printf '\n%s\n' "$END_MARKER"
-} > "$MANAGED_BLOCK"
-
-if [[ "$MODE" == "in-place" ]]; then
-  printf '  [ok] CLAUDE.md is the source copy\n'
-else
-  # Guards both branches below: a symlinked CLAUDE.md (dangling, so the
-  # create branch would write through it, or pointing at an existing file,
-  # so the refresh branch would overwrite through it) is refused up front.
-  require_symlink_safe "$TARGET/CLAUDE.md"
-  if [[ ! -f "$TARGET/CLAUDE.md" ]]; then
-    unsafeRawInstallProcedureFile \
-      "$MANAGED_BLOCK" \
-      "$TARGET/CLAUDE.md" \
-      "the marker-wrapped framework procedure is intentionally installed with its authored structure"
-    printf '  [ok] CLAUDE.md created with managed aigent-OS block\n'
-  else
-    # STAMP's second-precision backup name is hard but not impossible to
-    # predict, so the backup leaf gets the same symlink guard as the primary
-    # write.
-    require_symlink_safe "$BACKUP_DIR/CLAUDE.md.$STAMP"
-    cp "$TARGET/CLAUDE.md" "$BACKUP_DIR/CLAUDE.md.$STAMP"
-    CLEAN_CLAUDE="$AIGENT_TMP/CLAUDE.clean.md"
-    awk -v start="$START_MARKER" -v end="$END_MARKER" '
-      $0 == start { managed = 1; next }
-      $0 == end   { managed = 0; next }
-      !managed    { print }
-    ' "$TARGET/CLAUDE.md" > "$CLEAN_CLAUDE"
-    {
-      unsafeRawProcedureFile \
-        "$CLEAN_CLAUDE" \
-        "installer refresh preserves operator-authored multiline text outside managed markers"
-      [[ ! -s "$CLEAN_CLAUDE" ]] || printf '\n'
-      unsafeRawProcedureFile \
-        "$MANAGED_BLOCK" \
-        "installer refresh appends the reviewed marker-wrapped framework procedure verbatim"
-    } > "$TARGET/CLAUDE.md"
-    printf '  [ok] CLAUDE.md managed block refreshed (backup saved)\n'
-  fi
-fi
-
 safe_mkdir_p "$TARGET/.claude/rules" || fail "cannot create $TARGET/.claude/rules (see symlink warning above)"
 safe_mkdir_p "$TARGET/.claude/skills" || fail "cannot create $TARGET/.claude/skills (see symlink warning above)"
 safe_mkdir_p "$TARGET/.claude/agents" || fail "cannot create $TARGET/.claude/agents (see symlink warning above)"
+# The kernel entry is framework-owned and replaced whole. A copy that differs
+# (an edit, or an older version) is first saved under a name no earlier install
+# used, and that copy is checked byte for byte before the kernel is replaced.
+# --trust-existing keeps a differing copy, as it does for hooks and skills.
+install_kernel() {
+  if [[ "$(abspath "$KERNEL_SRC")" == "$(abspath "$KERNEL_DST")" ]]; then
+    printf '  [ok] kernel: %s is the source copy\n' "$KERNEL_REL"
+    return 0
+  fi
+  if [[ -f "$KERNEL_DST" ]] && cmp -s "$KERNEL_SRC" "$KERNEL_DST"; then
+    printf '  [ok] kernel: %s (unchanged)\n' "$KERNEL_REL"
+    return 0
+  fi
+  if [[ -f "$KERNEL_DST" ]] && is_operator_owned "$KERNEL_DST"; then
+    printf '  [operator-owned] keep %s; the kernel was not updated\n' "$KERNEL_REL"
+    return 0
+  fi
+  if [[ -f "$KERNEL_DST" ]]; then
+    if [[ "$TRUST_EXISTING" -eq 1 ]]; then
+      printf '  [keep] kernel: %s differs from this source and was kept (--trust-existing)\n' "$KERNEL_REL"
+      return 0
+    fi
+    # shortcut: an operator save that lands after the copy below and before the
+    # rename is replaced; its bytes are not in the quarantine copy. Closing that
+    # needs an atomic rename-exchange, which is not portable; same race since 19889e8.
+    quarantine_copy "$KERNEL_DST"
+    printf '  [quarantine] %s differed from the framework copy; original saved to %s\n' "$KERNEL_DST" "$QUARANTINED_TO"
+  fi
+  [[ -n "$KERNEL_STAGED" && -f "$KERNEL_STAGED" && ! -L "$KERNEL_STAGED" ]] \
+    || fail "the kernel staging file reserved at the start is gone; the kernel was not replaced"
+  unsafeRawInstallProcedureFile \
+    "$KERNEL_SRC" \
+    "$KERNEL_STAGED" \
+    "the aigent-OS kernel entry is reviewed procedure text the installer owns and replaces whole"
+  chmod 644 "$KERNEL_STAGED"
+  # mv renames over the old entry, so a hard link to the old kernel is not written through.
+  cmp -s "$KERNEL_SRC" "$KERNEL_STAGED" && mv -f "$KERNEL_STAGED" "$KERNEL_DST" && cmp -s "$KERNEL_SRC" "$KERNEL_DST" \
+    || fail "the kernel entry could not be written to $KERNEL_DST"
+  KERNEL_STAGED=""
+  printf '  [ok] kernel: %s\n' "$KERNEL_REL"
+}
+install_kernel
+
+# Root CLAUDE.md is the operator's. It is seeded from the framework template
+# (templates/CLAUDE.md, never the checkout's own CLAUDE.md) when absent, after
+# the kernel is in place, and never written after that. An older aigent-OS
+# kernel inside it is only detected and named.
+require_symlink_safe "$TARGET/CLAUDE.md"
+unsafeRawCreateProcedureFile \
+  "$CLAUDE_TEMPLATE" \
+  "$TARGET/CLAUDE.md" \
+  "the operator CLAUDE.md template is seeded once into an install that has none"
+if [[ "$RAW_CREATED" -eq 1 ]]; then
+  printf '  [ok] CLAUDE.md created from the template; it is yours from now on\n'
+elif [[ ! -e "$TARGET/CLAUDE.md" ]]; then
+  fail "could not create $TARGET/CLAUDE.md from the template"
+elif is_superseded_shipped "CLAUDE.md" || grep -qF '<!-- aigent-os:start -->' "$TARGET/CLAUDE.md"; then
+  printf '  [info] CLAUDE.md may contain an older aigent-os kernel; the kernel now loads from .claude/rules/aigent-os-kernel.md. Review it and delete the old kernel text by hand. CLAUDE.md was not changed.\n'
+else
+  printf '  [keep] CLAUDE.md is yours and was not changed\n'
+fi
+
 # .claude/rules/post-compact-critical.md is operator-owned doctrine, the
 # same class as CLAUDE.md's operator text: an existing install carries the
 # operator's own rules and the installer must not replace them. Seed the
@@ -1659,7 +1809,11 @@ if command -v git >/dev/null 2>&1 \
   fi
 fi
 require_symlink_safe "$SOURCE_RECORD"
-cat > "$SOURCE_RECORD.tmp" <<JSON
+# Staged under a mktemp name in its own folder, never a fixed name a link could
+# be planted at, then renamed into place.
+SOURCE_RECORD_TMP="$(mktemp "$(dirname -- "$SOURCE_RECORD")/.install-source.XXXXXX")" \
+  || fail "cannot stage $SOURCE_RECORD"
+cat > "$SOURCE_RECORD_TMP" <<JSON
 {
   "schemaVersion": 1,
   "source_kind": "$SOURCE_KIND",
@@ -1668,7 +1822,8 @@ cat > "$SOURCE_RECORD.tmp" <<JSON
   "installed_at": "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 }
 JSON
-mv -f "$SOURCE_RECORD.tmp" "$SOURCE_RECORD" || fail "cannot write $SOURCE_RECORD"
+chmod 644 "$SOURCE_RECORD_TMP"
+mv -f "$SOURCE_RECORD_TMP" "$SOURCE_RECORD" || { rm -f "$SOURCE_RECORD_TMP"; fail "cannot write $SOURCE_RECORD"; }
 printf '  [ok] Vault directories and first-run state ready\n'
 
 GITIGNORE="$TARGET/.gitignore"

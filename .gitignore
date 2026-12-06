@@ -47,3 +47,6 @@ vault/memory/.daemon-errors.log
 memory/.daemon-errors.log
 .claude/settings.aigent.json
 # aigent-os:generated-state:end
+
+# The operator's own CLAUDE.md, seeded from templates/CLAUDE.md by install.sh.
+/CLAUDE.md

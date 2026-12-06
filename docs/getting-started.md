@@ -69,7 +69,7 @@ Run `bash install.sh --help` for the complete command reference.
 For an external target, the installer:
 
 - Copies missing files from `system/`, `vault/`, `skills/`, `hooks/`, `daemons/`, `scripts/`, `docs/`, `memory/`, `evals/`, and `launcher/` without overwriting existing files in those trees.
-- Creates or refreshes a marked aigent-OS block in `CLAUDE.md` and backs up the previous file under `.aigent/backups/`.
+- Writes the kernel entry to `.claude/rules/aigent-os-kernel.md`, replaced whole on every install, and creates `CLAUDE.md` from a short template if you have none. `CLAUDE.md` is yours after that.
 - Installs runtime skills under `.claude/skills/` and dispatchable agents under `.claude/agents/` without replacing same-named user definitions.
 - Creates or deep-merges `.claude/settings.json`. Existing scalar settings are preserved except the managed aigent-OS root variables, which are refreshed to the current target path.
 - Preserves invalid existing settings and writes the proposed aigent configuration to `.claude/settings.aigent.json` for manual repair.
@@ -80,7 +80,7 @@ For an external target, the installer:
 
 The npm step can use the network. Launcher wiring writes the user-level PATH/profile or platform shortcut; the remaining installer work stays inside the target directory.
 
-Rerunning the installer is safe and idempotent for managed configuration. It refreshes the marked `CLAUDE.md` and `.gitignore` blocks, merges settings, and preserves existing framework and user files. It is deliberately conservative rather than pretending every customized installation can be upgraded by blindly overwriting files.
+Rerunning the installer is safe and idempotent for managed configuration. It replaces the kernel entry, refreshes the marked `.gitignore` block, merges settings, and preserves existing framework and user files. It is deliberately conservative rather than pretending every customized installation can be upgraded by blindly overwriting files.
 
 ## First session
 

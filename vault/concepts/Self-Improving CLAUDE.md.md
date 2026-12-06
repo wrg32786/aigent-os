@@ -33,7 +33,7 @@ Key meta-rules:
 - Concrete commands, not abstract principles
 - Anti-bloat guards
 
-See the META section in the root `CLAUDE.md` for the full set.
+See the META section in `system/rule-writing.md` for the full set.
 
 ### 2. The Magic Prompt
 
@@ -63,9 +63,9 @@ This framework extends beyond a single `CLAUDE.md` into the full vault-based mem
 
 | Rule type | Where it goes |
 |-----------|---------------|
-| Operational (wrong tool, bad routing) | Root `CLAUDE.md` under relevant section |
+| Operational (wrong tool, bad routing) | Root `CLAUDE.md` (the operator's file; a reinstall never changes it) |
 | Domain knowledge (project facts, architecture) | `vault/concepts/<Topic>.md` with wikilinks |
-| Behavioral (always/never patterns) | `system/02_operating_standards.md` |
+| Behavioral (always/never patterns) | Root `CLAUDE.md` too (`system/` files are restored on reinstall) |
 | Session-specific decisions | `vault/memory/DECISION_LOG.md` |
 
 The vault graph is what makes this scale past a single project. Each rule becomes a node with backlinks, not just a line in one document.
@@ -92,5 +92,5 @@ Pattern adapted from [aviadr1/claude-meta](https://github.com/aviadr1/claude-met
 ## Links
 - [[Session Protocol]] — how /open and /close work
 - [[Memory Operating Layer]] — the vault-based memory system
-- `CLAUDE.md` (root) — where the META section lives
+- `system/rule-writing.md` — where the META section lives (moved out of the kernel entry, `.claude/rules/aigent-os-kernel.md`, which only routes)
 - `system/02_operating_standards.md` — behavioral rule destination

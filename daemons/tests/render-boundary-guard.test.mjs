@@ -1708,23 +1708,13 @@ const SHELL_RAW_ALLOWLIST = [
   },
   {
     file: 'install.sh',
-    accessor: 'unsafeRawProcedureFile',
-    reason: 'the framework CLAUDE.md is operator-reviewed multiline procedure text installed verbatim',
+    accessor: 'unsafeRawCreateProcedureFile',
+    reason: 'the operator CLAUDE.md template is seeded once into an install that has none',
   },
   {
     file: 'install.sh',
     accessor: 'unsafeRawInstallProcedureFile',
-    reason: 'the marker-wrapped framework procedure is intentionally installed with its authored structure',
-  },
-  {
-    file: 'install.sh',
-    accessor: 'unsafeRawProcedureFile',
-    reason: 'installer refresh preserves operator-authored multiline text outside managed markers',
-  },
-  {
-    file: 'install.sh',
-    accessor: 'unsafeRawProcedureFile',
-    reason: 'installer refresh appends the reviewed marker-wrapped framework procedure verbatim',
+    reason: 'the aigent-OS kernel entry is reviewed procedure text the installer owns and replaces whole',
   },
   {
     file: 'install.sh',
