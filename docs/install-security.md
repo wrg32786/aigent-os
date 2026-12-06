@@ -19,7 +19,7 @@ The installer writes only inside the resolved target directory.
 For an external target it may:
 
 1. Copy missing files from the local checkout's `system/`, `vault/`, `skills/`, `hooks/`, `daemons/`, `scripts/`, `docs/`, `memory/`, and `evals/` directories.
-2. Create or refresh a marked aigent-OS block in `CLAUDE.md`.
+2. Write the kernel entry `.claude/rules/aigent-os-kernel.md`, and create `CLAUDE.md` from the template if it is missing.
 3. Create `.claude/rules/`, `.claude/skills/`, and `.claude/agents/`.
 4. Create or merge `.claude/settings.json`.
 5. Create vault runtime directories.
@@ -113,14 +113,11 @@ Every write inside the target -- creating a directory, copying a framework file,
 
 ### CLAUDE.md
 
-External installations use these markers:
+`CLAUDE.md` belongs to the operator. The installer seeds it from `templates/CLAUDE.md` when it is missing, after the kernel is in place, and never writes it after that. If its sha256 is listed in `scripts/superseded-shipped.sha256` (a copy an earlier version wrote) or it holds an `<!-- aigent-os:start -->` marker, the installer prints one line asking you to review it and delete the old kernel text by hand.
 
-```text
-<!-- aigent-os:start -->
-<!-- aigent-os:end -->
-```
+The kernel loads from `.claude/rules/aigent-os-kernel.md`, a Claude Code rules file with no `paths` frontmatter, which is loaded at launch like `CLAUDE.md`. It is framework-owned: a copy that differs from the framework version is saved under a new name in `.aigent/quarantine/.claude/rules/`, checked byte for byte, and then replaced. The kernel source and the `.claude/rules/` destination are checked before anything is written into the project, and an install that cannot put the kernel in place stops with an error.
 
-On rerun, only the marked block is replaced. The previous `CLAUDE.md` is copied into `.aigent/backups/` first. Older installations that contain an unmarked appended copy cannot be safely identified automatically and may require one manual cleanup.
+Earlier versions appended the kernel to `CLAUDE.md` between `<!-- aigent-os:start -->` and `<!-- aigent-os:end -->`. If that block is still there, the installer leaves it and prints the review line above.
 
 ### settings.json
 

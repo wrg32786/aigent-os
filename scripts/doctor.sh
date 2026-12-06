@@ -20,7 +20,7 @@
 #   - aigent-OS root detected
 #   - system kernel present
 #   - vault present
-#   - CLAUDE.md present
+#   - kernel entry (.claude/rules/aigent-os-kernel.md) present; CLAUDE.md present
 #   - skills present
 #   - hooks present
 #   - .claude/settings.json present and AIGENT_ROOT placeholder resolved
@@ -940,11 +940,16 @@ else
   warn "$MEMORY_REL/ACTIVE_PRIORITIES.md missing -- expected after first /close (per-user, may be empty on fresh install)"
 fi
 
-# -- 4. CLAUDE.md --------------------------------------------------------------
-if [ -f "$ROOT/CLAUDE.md" ]; then
-  pass "CLAUDE.md found"
+# -- 4. Kernel entry and CLAUDE.md ----------------------------------------------
+if [ -f "$ROOT/.claude/rules/aigent-os-kernel.md" ]; then
+  pass "kernel entry found (.claude/rules/aigent-os-kernel.md)"
 else
-  fail "CLAUDE.md missing -- aigent-OS will not load without it"
+  fail ".claude/rules/aigent-os-kernel.md missing -- aigent-OS will not load without it; rerun the installer"
+fi
+if [ -f "$ROOT/CLAUDE.md" ]; then
+  pass "CLAUDE.md found (operator-owned)"
+else
+  warn "CLAUDE.md missing -- your own instructions and learned rules go there; rerun the installer to seed the template"
 fi
 
 # -- 5. Skills -----------------------------------------------------------------

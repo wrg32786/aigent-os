@@ -21,6 +21,10 @@ cp "$ROOT/.claude/settings.json.template" "$FIXTURE/.claude/settings.json.templa
 cp "$ROOT/scripts/fleet-baseline-manifest.json" "$FIXTURE/scripts/"
 printf '# Identity\n' > "$FIXTURE/system/00_identity.md"
 printf '# Claude source\n' > "$FIXTURE/CLAUDE.md"
+# The kernel entry and the CLAUDE.md template an install needs.
+mkdir -p "$FIXTURE/templates" "$FIXTURE/.claude/rules"
+printf '# Template source\n' > "$FIXTURE/templates/CLAUDE.md"
+printf '# Kernel source\n' > "$FIXTURE/.claude/rules/aigent-os-kernel.md"
 
 # The mergers resolve the settings path to a native path, so on Git Bash the fixture must use one
 # too: a /tmp/... spelling is not this install's path, and the hook would rightly be kept.

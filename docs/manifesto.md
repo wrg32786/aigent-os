@@ -87,7 +87,7 @@ If the bet is right, aigent-OS is what AI productivity looks like in five years,
 ## Further reading
 
 - [`README.md`](../README.md): quick start and architecture overview
-- [`CLAUDE.md`](../CLAUDE.md): operational instructions loaded on every session
+- [`.claude/rules/aigent-os-kernel.md`](../.claude/rules/aigent-os-kernel.md): the kernel entry, loaded on every session
 - [`vault/concepts/`](../vault/concepts/): doctrine notes that explain specific design choices
 - [`SECURITY.md`](../SECURITY.md): threat model and disclosure policy
 - [`docs/install-security.md`](install-security.md): install path trust model

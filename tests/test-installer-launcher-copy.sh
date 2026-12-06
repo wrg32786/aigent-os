@@ -24,6 +24,10 @@ mkdir -p "$FIXTURE"/{system,vault/agents,skills/demo,hooks,daemons/semantic-sear
 cp "$ROOT/install.sh" "$FIXTURE/install.sh"
 printf '# Identity\n' > "$FIXTURE/system/00_identity.md"
 printf '# Claude source\n' > "$FIXTURE/CLAUDE.md"
+# The kernel entry and the CLAUDE.md template an install needs.
+mkdir -p "$FIXTURE/templates" "$FIXTURE/.claude/rules"
+printf '# Template source\n' > "$FIXTURE/templates/CLAUDE.md"
+printf '# Kernel source\n' > "$FIXTURE/.claude/rules/aigent-os-kernel.md"
 printf '%s\n' '---' 'name: demo' '---' > "$FIXTURE/skills/demo/SKILL.md"
 printf '%s\n' '---' 'name: scout' 'tools: [Read]' '---' > "$FIXTURE/vault/agents/scout.md"
 printf '# critical\n' > "$FIXTURE/.claude/rules/post-compact-critical.md"

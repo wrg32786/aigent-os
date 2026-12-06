@@ -32,6 +32,10 @@ make_fixture() {
   cp "$ROOT/daemons/memory-root.sh" "$ROOT/daemons/memory-root.cjs" "$source/daemons/" 2>/dev/null || true
   printf '# Identity\n' > "$source/system/00_identity.md"
   printf '# Claude source\n' > "$source/CLAUDE.md"
+  # The kernel entry and the CLAUDE.md template an install needs.
+  mkdir -p "$source/templates" "$source/.claude/rules"
+  printf '# Template source\n' > "$source/templates/CLAUDE.md"
+  printf '# Kernel source\n' > "$source/.claude/rules/aigent-os-kernel.md"
   printf '# doc v1\n' > "$source/docs/guide.md"
   printf '{"env":{"AIGENT_ROOT":"__AIGENT_ROOT__"},"hooks":{}}\n' > "$source/.claude/settings.json.template"
   # The real manifest: doctor --attest needs its full shape. The fixture has
