@@ -520,6 +520,9 @@ test('dr-13. the installed-root failure path: install.sh with an npm that delete
     }
     write('system/00_identity.md', '# Identity\n');
     write('CLAUDE.md', '# Claude source\n');
+    // The kernel entry and the CLAUDE.md template an install needs.
+    write('.claude/rules/aigent-os-kernel.md', '# Kernel source\n');
+    write('templates/CLAUDE.md', '# Template source\n');
     write('skills/demo/SKILL.md', '---\nname: demo\n---\n');
     write('vault/agents/scout.md', '---\nname: scout\ntools: [Read]\n---\n');
     write('.claude/rules/post-compact-critical.md', '# critical\n');

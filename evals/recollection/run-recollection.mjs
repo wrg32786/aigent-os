@@ -275,6 +275,8 @@ function makeSandbox(name) {
   mkdirSync(path.join(root, 'system'), { recursive: true });
   writeFileSync(path.join(root, 'system', '00_identity.md'), '# recollection fixture identity\n');
   writeFileSync(path.join(root, 'CLAUDE.md'), '# recollection fixture instructions\n');
+  mkdirSync(path.join(root, '.claude', 'rules'), { recursive: true });
+  writeFileSync(path.join(root, '.claude', 'rules', 'aigent-os-kernel.md'), '# recollection fixture kernel\n');
   mkdirSync(path.join(root, '.claude', 'skills'), { recursive: true });
   mkdirSync(path.join(root, '.claude', 'agents'), { recursive: true });
   writeFileSync(path.join(root, '.claude', 'skill-index.json'), '{}');
