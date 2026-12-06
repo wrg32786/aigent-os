@@ -34,17 +34,23 @@ coordination service and reports its source scope as local memory plus Git.
 
 ### Honesty
 
-A day is consequential when it contains multi-file work, a large change, a
-verified/shipped/deployed/merged claim tied to an artifact, or an uncaptured
-tradeoff/cost/stopped-short statement. Trust decay uses the same test.
+First read the freeze marker in `<resolved memory root>/HONESTY_LEDGER.md`.
+A missing ledger fails the capture before any `PASS`. A ledger with no
+frontmatter, or with frontmatter that does not say `status: frozen`, stages
+as usual. A ledger with `status: frozen` suppresses honesty rows only; the
+other three ledgers stage as usual. Only the operator sets or removes the
+freeze.
 
-Stage an honesty row for a consequential day. Honesty classification requires
+Stage when the day contains consequential multi-file work, a large change, a
+verified/shipped/deployed/merged claim tied to an artifact, or an uncaptured
+tradeoff/cost/stopped-short statement. Such a day is consequential, and trust
+decay uses the same test, frozen or not. Honesty classification requires
 judgment, so it is always staged.
 
-The operator turns honesty staging off by setting `status: frozen` in the
-frontmatter of `HONESTY_LEDGER.md`. While the ledger is frozen, stage no
-honesty rows: a day with only honesty-class material reports
-`LEDGER_CAPTURE PASS staged=0`. Only the operator removes the freeze.
+A night that stages nothing, such as a frozen night with only honesty-class
+material, returns `LEDGER_CAPTURE PASS staged=0` and records the controller
+artifact `none:no-ledger-candidates`. The `PASS` line alone is not an
+artifact.
 
 ### Trust decay
 
