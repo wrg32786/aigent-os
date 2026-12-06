@@ -473,6 +473,19 @@ const TERMINAL_REPORT_RESPONSES = [
   new RegExp(`^${ESC}\\[\\?\\d+;\\d+\\$y$`),
 ];
 
+// Kitty keyboard flags -- the answer to CSI ? u: ESC [ ? flags u. Claude Code
+// sends that query with a DA1 sentinel at start, so every runner saw this
+// reply first. Unlisted, it left the composer "unknown" on seats no one types
+// into, and every capsule request deferred (one seat: 41 h). A kitty key event
+// is ESC [ keycode ; mods u, never with the '?'. Unlike the reports above, the
+// same bytes CAN be typed (Escape, then "[?1u"), so the reply counts as a
+// report only when the whole sequence arrived in one read, as a terminal's
+// answer does; typed bytes arrive one keystroke per read.
+// shortcut: an unbracketed paste of exactly ESC[?<n>u into an empty composer
+// also arrives in one read and reads as a reply; narrow this to the startup
+// query window if that ever matters.
+const KITTY_FLAGS_REPLY = new RegExp(`^${ESC}\\[\\?\\d+u$`);
+
 // win32-input-mode (DECSET 9001, CLI-toggled by the client app, e.g. VS
 // Code / node-pty callers): once armed, ConPTY encodes EVERY keystroke as
 // ESC[Vk;Sc;Uc;Kd;Cs;Rc_ instead of the legacy VT keycodes -- including
@@ -502,6 +515,11 @@ const WIN32_CS_MODIFIER_MASK = 0x1f;
 // long is logged once (nothing else changes), and a wanted alert is rewritten this often.
 const REFRESH_ALERT_STALL_LOG_MS = 30_000;
 const REFRESH_ALERT_REWRITE_MS = 60 * 60_000;
+// A refusal that holds logs once when it starts, then once per this interval.
+export const REFUSAL_HEARTBEAT_MS = 10 * 60_000;
+// Log lines one cycle may spend on refusals and heartbeats together, whatever
+// its codes; one more line then says the budget is spent.
+export const REFUSAL_LOG_LINES_PER_CYCLE = 40;
 // Key-downs that put nothing in the composer and change none of its text: a modifier or lock key pressed
 // alone with no character (the Ctrl of a Ctrl+C that Windows Terminal keeps for its own copy, the Alt of
 // Alt+Tab, the Shift before a capital) and Shift+Tab, which Claude Code reads as the permission-mode
@@ -806,6 +824,10 @@ export class InputOwnershipTracker {
     // noteOperatorPromptRecord; never by _submitted(), which clears the
     // composer model but not the records the child still owes.
     this.outstanding = [];
+    // observe() calls so far, and the one in which the current sequence's ESC
+    // arrived: a kitty flags reply is a report only if both are the same.
+    this.reads = 0;
+    this.sequenceRead = -1;
   }
 
   // Records that this observation tainted the tracker and WHY, bounded and
@@ -1009,6 +1031,19 @@ export class InputOwnershipTracker {
   // entry and the pending CR, if any, keeps waiting, or 'unmatched' when
   // nothing was outstanding (a submission this tracker never saw: before a
   // relaunch, say). Never confirms on 'unmatched': no entry, no evidence.
+  // Runner-side: the runner's own text and Enter went in and the child's record
+  // of them was read back. If no operator unit arrived since `units` (the
+  // count when the runner wrote its text), whatever was in the composer went
+  // out with that Enter, so it is empty now, taint or no taint. Without this a
+  // taint from before (a startup reply the whitelist missed) lasted until an
+  // operator pressed Enter, which on a seat no one types into is never.
+  // Records the child still owes for earlier operator CRs stay queued.
+  runnerSubmissionLanded(units) {
+    if (this.receivedUnits !== units || this.mode !== 'normal') return false;
+    this._submitted();
+    return true;
+  }
+
   noteOperatorPromptRecord() {
     const entry = this.outstanding.shift();
     if (entry === undefined) return 'unmatched';
@@ -1122,6 +1157,7 @@ export class InputOwnershipTracker {
 
   observe(data) {
     const text = asText(data);
+    this.reads += 1;
     // receivedUnits is counted for the whole chunk up front; `seen` walks it
     // so an uncertain CR can record the count up to and including ITSELF, not
     // the chunk's tail ('\rxyz' must not read as "nothing typed since").
@@ -1293,7 +1329,8 @@ export class InputOwnershipTracker {
             this.mode = 'normal';
             this.sequence = '';
             this.activeControl = false;
-          } else if (TERMINAL_REPORT_RESPONSES.some((pattern) => pattern.test(this.sequence))) {
+          } else if (TERMINAL_REPORT_RESPONSES.some((pattern) => pattern.test(this.sequence))
+            || (KITTY_FLAGS_REPLY.test(this.sequence) && this.sequenceRead === this.reads)) {
             // Terminal query RESPONSES (FIX A, 2026-08-05), not operator
             // input, same restore semantics as the whitelist immediately
             // above: CPR/DECXCPR, DA1/DA2, DSR, DECRPM. Measured on a live
@@ -1477,6 +1514,7 @@ export class InputOwnershipTracker {
           : { ...this.pendingSubmission };
         this.mode = 'escape';
         this.sequence = character;
+        this.sequenceRead = this.reads;
         this.activeControl = true;
         this._taint(character);
         this.knownEmpty = false;
@@ -6606,8 +6644,61 @@ export class ManagedPtyRunner {
   // unknowable from outside the process. This prints the refusal ONCE per
   // reason-code change (never per tick), so a stuck loop names itself.
   _noteSubmissionRefusal(code, detail = null) {
-    if (this._lastRefusalPrinted === code) return;
+    const now = this.now().getTime();
+    const cycle = this.lastCoreResult?.state?.cycle_id ?? 'none';
+    // ONE log budget per cycle (a missing cycle_id is one bucket) covers every
+    // line this path writes: each refusal's event and line, and each
+    // heartbeat. Codes that alternate on every tick would otherwise write two
+    // lines a tick. When the budget is spent, one final line says so and the
+    // cycle writes nothing more. A new code starts only the age and the tick
+    // count over.
+    if (this._refusalCycle !== cycle) {
+      this._refusalCycle = cycle;
+      this._refusalLines = 0;
+      this._refusalBudgetSpent = false;
+    }
+    const spend = (lines) => {
+      // After the budget-spent notice nothing more is written for this cycle,
+      // even a write small enough to fit what is left, so the notice stays last.
+      if (this._refusalBudgetSpent) return false;
+      if (this._refusalLines + lines <= REFUSAL_LOG_LINES_PER_CYCLE) {
+        this._refusalLines += lines;
+        return true;
+      }
+      if (!this._refusalBudgetSpent) {
+        this._refusalBudgetSpent = true;
+        appendDaemonErrorLog(this.memRoot, fs, 'pty-runner',
+          `AUTO-CLEAR REFUSAL LOG BUDGET SPENT (${REFUSAL_LOG_LINES_PER_CYCLE} lines) for cycle=${cycle}; `
+          + 'nothing more is logged for this cycle; still retrying each tick');
+      }
+      return false;
+    };
+    const key = `${cycle} ${code}`;
+    const fresh = this._refusalKey !== key;
+    if (fresh) {
+      this._refusalKey = key;
+      this._refusalSince = now;
+      this._refusalLoggedAt = now;
+      this._refusalTicks = 0;
+    }
+    this._refusalTicks += 1;
+    if (this._lastRefusalPrinted === code && !fresh) {
+      // Still refused: one line every REFUSAL_HEARTBEAT_MS with its age, so a
+      // wait of hours never reads as silence (one seat logged a single line
+      // and then nothing for 41 h), within the cycle's budget.
+      if (now - this._refusalLoggedAt >= REFUSAL_HEARTBEAT_MS) {
+        this._refusalLoggedAt = now;
+        if (spend(1)) {
+          appendDaemonErrorLog(this.memRoot, fs, 'pty-runner',
+            `AUTO-CLEAR STILL REFUSED (${code}) for ${Math.round((now - this._refusalSince) / 60_000)} min, `
+            + `${this._refusalTicks} ticks, cycle=${cycle}; retrying each tick`);
+        }
+      }
+      return;
+    }
     this._lastRefusalPrinted = code;
+    // The event and the line below are two lines of the cycle's budget.
+    if (!spend(2)) return;
     // After the ack, a refusal that names only its code cannot say which
     // composer flag was stuck (#78): attach the ownership snapshot, first, so
     // the line bound never cuts it.
@@ -7560,6 +7651,9 @@ export class ManagedPtyRunner {
     const watch = this.wakeSubmission;
     watch.ticks += 1;
     if (this._wakeRecordObserved(watch)) {
+      if (!watch.operatorBytes && this.input.runnerSubmissionLanded(watch.inputUnits)) {
+        this._event('composer-known-empty', { after: 'wake-submission' });
+      }
       this._closeWakeSubmission('committed');
       return;
     }
