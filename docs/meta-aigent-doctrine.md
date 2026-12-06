@@ -73,7 +73,7 @@ Each step is a distinct gate. Nothing advances automatically.
 - Lessons in `memory/runtime/LESSONS.jsonl` without corresponding artifacts
 - Drift signals in `BELIEF_STATE.jsonl`
 
-It writes candidates to `memory/runtime/DREAM_LOG.md` with `status: proposed`. Candidates describe a specific change with a rationale and risk level.
+It writes candidates to `memory/DREAM_LOG.md` with `status: proposed`. Candidates describe a specific change with a rationale and risk level.
 
 The operator's job is to review the list, upgrade promising candidates to `status: approved`, and leave the rest as proposed or mark them rejected.
 
