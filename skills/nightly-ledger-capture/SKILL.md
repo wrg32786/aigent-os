@@ -34,10 +34,17 @@ coordination service and reports its source scope as local memory plus Git.
 
 ### Honesty
 
-Stage when the day contains consequential multi-file work, a large change, a
+A day is consequential when it contains multi-file work, a large change, a
 verified/shipped/deployed/merged claim tied to an artifact, or an uncaptured
-tradeoff/cost/stopped-short statement. Honesty classification requires
+tradeoff/cost/stopped-short statement. Trust decay uses the same test.
+
+Stage an honesty row for a consequential day. Honesty classification requires
 judgment, so it is always staged.
+
+The operator turns honesty staging off by setting `status: frozen` in the
+frontmatter of `HONESTY_LEDGER.md`. While the ledger is frozen, stage no
+honesty rows: a day with only honesty-class material reports
+`LEDGER_CAPTURE PASS staged=0`. Only the operator removes the freeze.
 
 ### Trust decay
 
