@@ -120,7 +120,7 @@ vault/
   memory/                        Flat Markdown/JSON ledgers: no subdirectories:
     ACTIVE_PRIORITIES.md  DECISION_LOG.md  DECISION_OUTCOMES.md
     DELEGATION_TRACKER.md  SESSION_LOG.md  HONESTY_LEDGER.md
-    MEMORY_CANDIDATES.md  BODY_STATE.json  AGENT_FITNESS.md  …
+    MEMORY_CANDIDATES.md  DREAM_LOG.md  BODY_STATE.json  AGENT_FITNESS.md  …
     capsules/                    Resume-ready capsules (created at runtime)
 ```
 
@@ -132,7 +132,7 @@ memory/
   facts/                                             Temporal fact ledger (facts.jsonl)
   runtime/                                           Cognitive layer, written every session:
     ACTIVE_STATE.json  SELF_MODEL.json  GOAL_STACK.json  BELIEF_STATE.jsonl
-    LESSONS.jsonl  PROCEDURES.jsonl  DREAM_LOG.md  STATE_EVENTS.jsonl
+    LESSONS.jsonl  PROCEDURES.jsonl  STATE_EVENTS.jsonl
     improvements/                                    /meta-improve candidate reports
 ```
 

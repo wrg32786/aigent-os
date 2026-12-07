@@ -34,10 +34,23 @@ coordination service and reports its source scope as local memory plus Git.
 
 ### Honesty
 
+First read the freeze marker in `<resolved memory root>/HONESTY_LEDGER.md`.
+A missing ledger fails the capture before any `PASS`. A ledger with no
+frontmatter, or with frontmatter that does not say `status: frozen`, stages
+as usual. A ledger with `status: frozen` suppresses honesty rows only; the
+other three ledgers stage as usual. Only the operator sets or removes the
+freeze.
+
 Stage when the day contains consequential multi-file work, a large change, a
 verified/shipped/deployed/merged claim tied to an artifact, or an uncaptured
-tradeoff/cost/stopped-short statement. Honesty classification requires
+tradeoff/cost/stopped-short statement. Such a day is consequential, and trust
+decay uses the same test, frozen or not. Honesty classification requires
 judgment, so it is always staged.
+
+A night that stages nothing, such as a frozen night with only honesty-class
+material, returns `LEDGER_CAPTURE PASS staged=0` and records the controller
+artifact `none:no-ledger-candidates`. The `PASS` line alone is not an
+artifact.
 
 ### Trust decay
 

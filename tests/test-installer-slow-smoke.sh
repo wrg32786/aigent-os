@@ -20,7 +20,12 @@ trap 'rm -rf "$WORK"' EXIT INT TERM
 printf 'Installing the real repository tree into a fresh target (many mkdir/cp calls against the full checkout -- this is the slow one)...\n'
 REAL_TARGET="$WORK/real-target"
 bash "$ROOT/install.sh" --target "$REAL_TARGET" --no-deps --no-launcher >/dev/null
-printf '[1/3] real-tree install: ok\n'
+# The dream log lives at the memory root. A second copy under runtime/ is read
+# by nothing, and every install put it back after an operator removed it.
+test -f "$REAL_TARGET/vault/memory/DREAM_LOG.md"
+test ! -e "$REAL_TARGET/vault/memory/runtime/DREAM_LOG.md"
+test ! -e "$REAL_TARGET/memory/runtime/DREAM_LOG.md"
+printf '[1/3] real-tree install, one dream log at the memory root: ok\n'
 
 bash "$REAL_TARGET/scripts/doctor.sh" "$REAL_TARGET" >/dev/null
 printf '[2/3] doctor.sh clean: ok\n'
