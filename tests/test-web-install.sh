@@ -20,9 +20,15 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT INT TERM
 
-git config --global user.email "test@example.invalid" >/dev/null 2>&1 || true
-git config --global user.name "test" >/dev/null 2>&1 || true
-git config --global init.defaultBranch main >/dev/null 2>&1 || true
+# The fixture commits need an identity. It lives in a throwaway global config
+# file, written directly: `git config --global` here once replaced the real
+# ~/.gitconfig identity on a workstation. Nothing here writes global config: a
+# git too old for GIT_CONFIG_GLOBAL (before 2.32) commits under the real
+# identity, or fails without one, but never changes the real file.
+real_global_config() { (unset GIT_CONFIG_GLOBAL; git config --global --list 2>/dev/null || true) | cksum; }
+REAL_GLOBAL_BEFORE="$(real_global_config)"
+export GIT_CONFIG_GLOBAL="$WORK/gitconfig"
+printf '[user]\n\temail = test@example.invalid\n\tname = test\n[init]\n\tdefaultBranch = main\n' > "$GIT_CONFIG_GLOBAL"
 
 # ── Test shim: web-install.sh requires `claude` on PATH (a real, user-facing
 # precondition unrelated to the git-plumbing this test exercises). CI runners
@@ -147,5 +153,11 @@ for name in web-install.sh web-install.ps1; do
   fi
 done
 printf 'checksum sidecars: match current script content -- ok\n'
+
+if [[ "$(real_global_config)" != "$REAL_GLOBAL_BEFORE" ]]; then
+  printf 'FAIL: the real global git config changed during this test\n' >&2
+  exit 1
+fi
+printf 'real global git config: unchanged -- ok\n'
 
 printf 'web-install regression tests passed\n'
