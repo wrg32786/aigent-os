@@ -44,6 +44,11 @@ Run simultaneously:
 - GitHub search if the topic involves a tool, library, or framework
 - Any primary source URLs mentioned in the vault
 
+Read today's date before you search. For anything that changes (products,
+docs, APIs, prices, versions), look for the newest sources as of that date,
+note each source's date, and drop any that a newer source has overtaken.
+Every source in the briefing carries its date.
+
 ### Step 4: Synthesize
 
 Structure the briefing:
@@ -54,11 +59,11 @@ Structure the briefing:
 **Working hypothesis:** <one sentence>
 
 ### Evidence For
-- <claim> [Source: <URL or path>]
+- <claim> [Source: <URL or path>, <date>]
 - ...
 
 ### Evidence Against
-- <claim> [Source: <URL or path>]
+- <claim> [Source: <URL or path>, <date>]
 - ...
 
 ### Recommendation
