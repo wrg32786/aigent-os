@@ -15,6 +15,7 @@ This file only routes. Read the file named for the task in front of you, not the
 
 - `/open` and `/close` are retired. Never suggest them.
 - When the operator wraps up ("done", "heading out", "goodnight"), offer once to bank the thread with `/context-capsule`.
+- Use the newest source. For anything that changes (products, docs, APIs, prices, versions), check today's date, look for the newest sources as of that date, check each source's date before you cite it, and drop any that a newer source has overtaken.
 - When a task matches an installed skill's description, invoke that skill before anything else.
 - Route each sub-agent to the cheapest model that can do the task (table in `system/kernel-reference.md`, Model Routing).
 
