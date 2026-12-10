@@ -1850,7 +1850,8 @@ async function ensureTicking($: $): Promise<number> {
 }
 
 // One transcript line when fires keep finding the same flight in flight: at
-// the 10th fire in a row, then the 20th, 40th, 80th and so on. A log that
+// the 10th fire in a row, then the 20th, 40th, 80th and so on, naming the last
+// checkpoint that flight passed (it waits on something after it). A log that
 // throws reaches neither the tick nor the timer.
 function noteStall($: $, flight: Deadline | undefined): void {
   if (!flight || flight !== stallFlight) {
@@ -1863,7 +1864,7 @@ function noteStall($: $, flight: Deadline | undefined): void {
   if (!Number.isInteger(n) || (n & (n - 1)) !== 0) return
   // A wall clock moved back reads as no time passed.
   const minutes = Math.max(0, Math.round((Date.now() - stallSince) / 60_000))
-  try { $.ui.log(`fleet-delivery: tick in flight for ${stallFires} fires (${minutes} min), at stage ${flight.stage ?? 'pid'}`) } catch {}
+  try { $.ui.log(`fleet-delivery: tick in flight for ${stallFires} fires (${minutes} min), last checkpoint ${flight.stage ?? 'pid'}`) } catch {}
 }
 
 // The undocumented cases (a permission prompt, plan mode, a draft in the

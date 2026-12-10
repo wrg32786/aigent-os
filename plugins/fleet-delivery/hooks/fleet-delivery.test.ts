@@ -433,7 +433,7 @@ test('the timer delivers waiting mail when the first tick never gets its clock r
 // Date.now(), which a test cannot move, so only their form is checked; for the
 // same reason no test moves the clock back to see them held at zero.
 const LONG_WINDOW = { options: { ...CONFIGURED.options, submitTimeoutMinutes: 30 } }
-const STALL = /^log fleet-delivery: tick in flight for (\d+) fires \(\d+ min\), at stage ([a-z-]+)$/
+const STALL = /^log fleet-delivery: tick in flight for (\d+) fires \(\d+ min\), last checkpoint ([a-z-]+)$/
 // Every line with the stall prefix must be well formed: a malformed one fails the test.
 const stalls = (log: string[]) => log.filter(line => line.startsWith('log fleet-delivery: tick in flight')).map(line => {
   expect(line).toMatch(STALL)
@@ -446,7 +446,7 @@ const fires = async (w: ReturnType<typeof world>, count: number) => {
   }
 }
 
-test('stall line: a tick held in flight is logged at fires 10 and 20, not 11 to 19 nor 30, with its stage', LONG_WINDOW, async ($, on) => {
+test('stall line: a tick held in flight is logged at fires 10 and 20, not 11 to 19 nor 30, with its last checkpoint', LONG_WINDOW, async ($, on) => {
   const w = world(on, $, { files: READY, submit: new Promise<PromptSubmitResult>(() => {}) })
   await w.turn()
   expect(submits(w.log)).toHaveLength(1)
@@ -488,7 +488,7 @@ test('stall line: a tick retired at its deadline and replaced at once starts a n
 // A tick stuck while it records a deferral names that step, not the one
 // before it: a busy composer, and a rejected submit. IMPORTED (below) spares
 // the first log write for the store-import marker.
-for (const path of ['composer-busy', 'submit-rejected'] as const) test(`stall line: a tick stuck recording deferred:${path} is at stage record`, CONFIGURED, async ($, on) => {
+for (const path of ['composer-busy', 'submit-rejected'] as const) test(`stall line: a tick stuck recording deferred:${path} names record as its last checkpoint`, CONFIGURED, async ($, on) => {
   const files = { ...READY, [LOG]: `${SEED}${IMPORTED}` }
   const opts: World = path === 'composer-busy' ? { files, draft: 'typing' } : { files, submit: 'reject' }
   // The deferral's log write never answers: the claim line comes first when a submit was sent.
