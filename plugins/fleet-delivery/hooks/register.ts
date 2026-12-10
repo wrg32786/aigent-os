@@ -165,7 +165,7 @@ let jobScript: 'unchecked' | 'present' | 'absent' = 'unchecked'
 let timer: Timer | undefined
 let lastTickAt = 0
 let isTicking = false
-type Deadline = { start: number; until: number; retiring?: boolean }
+type Deadline = { start: number; until: number; retiring?: boolean; stage?: string }
 type Attempt = { id: string; attempts: number; sent: boolean; ticket?: string }
 let active: Deadline | undefined
 let attemptInFlight: Attempt | undefined
@@ -191,6 +191,11 @@ let ownerPid: string | undefined
 let probing: Promise<void> | undefined
 // Retry one cheap write before queueing after a ticket write failed.
 let admissionFailure: string | undefined
+// The flight the last fires found still in flight, how many fires in a row,
+// and when the first of them came (the module's own clock).
+let stallFlight: Deadline | undefined
+let stallFires = 0
+let stallSince = 0
 
 const logPath = (w: Where) => `${w.memory}/runtime/mod-delivery-ledger.${w.seat}.jsonl`
 const ownerPath = (root: string) => `${root}/.aigent/delivery-owner.json`
@@ -1276,7 +1281,9 @@ async function tick($: $, start = lastTickAt): Promise<void> {
   }
   let failed: string | undefined
   try {
+    flight.stage = 'pid'
     await begin($)
+    flight.stage = 'resolve'
     const where = await resolve($, gen)
     checkGeneration(gen)
     if ('off' in where) {
@@ -1311,6 +1318,7 @@ async function tick($: $, start = lastTickAt): Promise<void> {
       return
     }
     const { w } = where
+    flight.stage = 'state'
     await claimGeneration($, true)
     if (active !== flight) throw new Superseded()
     gen = w.gen = generation
@@ -1321,9 +1329,12 @@ async function tick($: $, start = lastTickAt): Promise<void> {
     // after the claim move and the ticket write; safe, and one tick's worth of
     // spawns at most. The supervisor-hold node suite pins this read count (its
     // rig fires its final-hold hooks on the second lookup).
+    flight.stage = 'holds'
     const hold = await cycleHold($, w)
     const freeze = hold ? null : await supervisorHold($, w)
+    flight.stage = 'marker'
     await settleMarker($, w, hold ?? freeze?.reason ?? null)
+    flight.stage = 'ledger'
     const log = await readLog($, w)
     if (log.kind === 'corrupt' || log.kind === 'unreadable') {
       status(`delivery: mod · ledger-${log.kind}, holding`)
@@ -1338,11 +1349,14 @@ async function tick($: $, start = lastTickAt): Promise<void> {
       return
     }
     if (entries) {
+      flight.stage = 'log-write'
       await writePendingRows($, w)
       if (await recoverClaims($, w, entries)) entries = await loadLedger($, w, await readLog($, w))
     }
+    flight.stage = 'admission'
     await sweepAdmissions($, w, entries)
     await probeAdmission($, w)
+    flight.stage = 'queue'
     const reread = async (now: Entries) => (await $.state.get(LEDGER)).value?.[w.seat] ?? now
     if (entries) {
       const released = await releasePrior($, w, entries)
@@ -1471,11 +1485,13 @@ async function tick($: $, start = lastTickAt): Promise<void> {
       // Turns can start between queue items; jobs have no gated Room claim.
       if (turnInFlight() && !lifecycleOnly(await item.load())) continue
       checkGeneration(w.gen)
+      flight.stage = 'prompt-read'
       if ((await $.prompt.read()).text !== '') {
         await record($, w, item, 'deferred:composer-busy', entry => !isFinal(entry) && entry?.status !== 'deferred:composer-busy')
         show(' · composer busy')
         return
       }
+      flight.stage = 'load'
       const loaded = await item.load()
       if (loaded === null) continue
       if ('error' in loaded) {
@@ -1488,6 +1504,7 @@ async function tick($: $, start = lastTickAt): Promise<void> {
         if (claimTries >= MAX_CLAIM_TRIES) return
         // An admitted file stays visible to its pointer without spending a try.
         // Moved goes on; blocked/failed defer; absent means room_drain took it.
+        flight.stage = 'move'
         const claim = await moveRoom($, w, item, [inboxFile, claimedFile], undefined, false, 'quiet', loaded.lifecycle === true)
         if (claim === 'admitted') continue
         claimTries++
@@ -1515,6 +1532,7 @@ async function tick($: $, start = lastTickAt): Promise<void> {
       checkGeneration(w.gen)
       const attemptState: Attempt = attemptInFlight = { id: item.id, attempts, sent: false }
       const claimExtra = { attempts, gen: generation, pid: ownerPid }
+      flight.stage = 'state'
       const reservation = await record($, w, item, 'submitting', entry => !isFinal(entry), { ...claimExtra, persist: false })
       if (!reservation) return
       const undoReservation = () => transition($, w, item.id, entry =>
@@ -1580,6 +1598,7 @@ async function tick($: $, start = lastTickAt): Promise<void> {
       const body = ticket ? { version: 1, seat: w.seat, item: item.id, attempt, pid: Number(ownerPid), ts } : null
       if (ticket && body) {
         checkGeneration(w.gen)
+        flight.stage = 'admission'
         const failed = await runHost($, ['node', '-e', WRITE, '--', ticket, JSON.stringify(body)])
         let present = failed ? await exists($, ticket) : true
         let squatted = false
@@ -1617,6 +1636,7 @@ async function tick($: $, start = lastTickAt): Promise<void> {
       // The claim lands before either hold recheck and submit, in $.state and
       // on disk. Whoever loses it submits nothing and releases its ticket.
       // A failed log append is undone; non-delivery is still proven.
+      flight.stage = 'log-write'
       try {
         if (!(await record($, w, item, 'submitting', own, claimExtra, true))) {
           await removeTicket()
@@ -1640,6 +1660,7 @@ async function tick($: $, start = lastTickAt): Promise<void> {
       // submitted yet, so the outcome is known, and the attempt count goes back to what it was (a deferral is not
       // a try against RETRY_CAP, as at the queue level): record the deferral over our own `submitting` line
       // (never an unresolved outcome) and put the file back in inbox/ for the next tick.
+      flight.stage = 'holds'
       const recheck = await cycleHold($, w)
       const refreeze = recheck ? null : await supervisorHold($, w)
       const blocked = recheck ? 'refresh-hold' : refreeze && !passesFreeze(refreeze, loaded) ? refreeze.reason : null
@@ -1654,6 +1675,7 @@ async function tick($: $, start = lastTickAt): Promise<void> {
       let result
       try {
         // Both hold re-reads precede the entire submit wait budget.
+        flight.stage = 'submit'
         result = await waitForSubmit($, () => {
           checkGeneration(w.gen)
           attemptState.sent = true
@@ -1671,6 +1693,7 @@ async function tick($: $, start = lastTickAt): Promise<void> {
         return
       }
       flight.until = Math.max(flight.start, lastTickAt) + MAX_TICK_MS
+      flight.stage = 'record'
       if (result === 'timeout') {
         // Not known to have entered or not: unresolved, never retried, until
         // the late answer comes or the operator reconciles it.
@@ -1804,11 +1827,28 @@ async function ensureTicking($: $): Promise<number> {
       void tick($, start)
       const idleTick = blocked ? undefined : active
       if (blocked) void refreshMarker($).catch(() => {})
+      noteStall($, blocked ? flight : undefined)
     })
   } catch {
     timer = undefined
   }
   return lastTickAt
+}
+
+// One transcript line when fires keep finding the same flight in flight: at
+// the 10th fire in a row, then the 20th, 40th, 80th and so on. A log that
+// throws reaches neither the tick nor the timer.
+function noteStall($: $, flight: Deadline | undefined): void {
+  if (!flight || flight !== stallFlight) {
+    stallFlight = flight
+    stallFires = flight ? 1 : 0
+    stallSince = Date.now()
+    return
+  }
+  const n = ++stallFires / 10
+  if (!Number.isInteger(n) || (n & (n - 1)) !== 0) return
+  const minutes = Math.round((Date.now() - stallSince) / 60_000)
+  try { $.ui.log(`fleet-delivery: tick in flight for ${stallFires} fires (${minutes} min), at stage ${flight.stage ?? 'pid'}`) } catch {}
 }
 
 // The undocumented cases (a permission prompt, plan mode, a draft in the

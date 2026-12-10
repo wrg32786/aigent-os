@@ -45,6 +45,8 @@ type World = {
   // A race during a pointer's asynchronous hold checks.
   beforeFileRead?: (path: string) => Promise<void>
   beforeStateSet?: (key: string) => Promise<void>
+  // $.ui.log throws on the stall line (0.4.5), after the line is recorded.
+  stallLogThrows?: boolean
   beforeLogWrite?: () => Promise<void>
   beforeLogRename?: () => Promise<void>
   afterLogRename?: () => Promise<void>
@@ -343,6 +345,7 @@ function seat(on: On, world: World = {}) {
   })
   on('ui.log', ($, e) => {
     log.push(`log ${e.text}`)
+    if (world.stallLogThrows && e.text.startsWith('fleet-delivery: tick in flight')) throw new Error('log refused')
     return { value: undefined }
   })
   on('turn.complete', () => ({ text: '' }))
@@ -423,6 +426,72 @@ test('the timer delivers waiting mail when the first tick never gets its clock r
   expect(w.files.has(`${PROCESSED}/a.json`)).toBe(true)
   expect(w.ledger().filter(line => line.status === 'tick-abandoned').map(line => line.detail))
     .toEqual(['tick abandoned after 330000 ms'])
+})
+
+// The stall line (0.4.5). A 30-minute submit window keeps a held submit in
+// flight past 30 fires without the timer abandoning it. Its minutes come from
+// Date.now(), which a test cannot move, so only their form is checked.
+const LONG_WINDOW = { options: { ...CONFIGURED.options, submitTimeoutMinutes: 30 } }
+const STALL = /^log fleet-delivery: tick in flight for (\d+) fires \(\d+ min\), at stage ([a-z-]+)$/
+const stalls = (log: string[]) => log.filter(line => STALL.test(line)).map(line => STALL.exec(line)!.slice(1).join(' '))
+const fires = async (w: ReturnType<typeof world>, count: number) => {
+  for (let i = 0; i < count; i++) {
+    await w.clock.advance(30_000)
+    await w.clock.settle()
+  }
+}
+
+test('stall line: a tick held in flight is logged at fires 10 and 20, not 11 to 19 nor 30, with its stage', LONG_WINDOW, async ($, on) => {
+  const w = world(on, $, { files: READY, submit: new Promise<PromptSubmitResult>(() => {}) })
+  await w.turn()
+  expect(submits(w.log)).toHaveLength(1)
+  await fires(w, 9)
+  expect(stalls(w.log)).toEqual([])
+  await fires(w, 1)
+  expect(stalls(w.log)).toEqual(['10 submit'])
+  await fires(w, 9)
+  expect(stalls(w.log)).toEqual(['10 submit'])
+  await fires(w, 1)
+  expect(stalls(w.log)).toEqual(['10 submit', '20 submit'])
+  await fires(w, 10)
+  expect(stalls(w.log)).toEqual(['10 submit', '20 submit'])
+})
+
+test('stall line: ticks that complete log nothing', CONFIGURED, async ($, on) => {
+  const w = world(on, $, { files: READY })
+  await w.turn()
+  await fires(w, 25)
+  expect(submits(w.log)).toHaveLength(1)
+  expect(stalls(w.log)).toEqual([])
+})
+
+test('stall line: a second flight after the first starts its own count', LONG_WINDOW, async ($, on) => {
+  let enter!: (value: PromptSubmitResult) => void
+  const first = new Promise<PromptSubmitResult>(done => { enter = done })
+  const w = world(on, $, { files: READY, queue: [first], submit: new Promise<PromptSubmitResult>(() => {}) })
+  await w.turn()
+  await fires(w, 15)
+  expect(stalls(w.log)).toEqual(['10 submit'])
+  // The first submit answers, and the next message's submit never does.
+  w.files.set(`${INBOX}/b.json`, envelope('beta', 'second'))
+  enter({ text: 'entered' })
+  await fires(w, 12)
+  expect(submits(w.log)).toHaveLength(2)
+  expect(stalls(w.log)).toEqual(['10 submit', '10 submit'])
+})
+
+test('stall line: a $.ui.log that throws reaches neither the tick nor the timer', LONG_WINDOW, async ($, on) => {
+  let enter!: (value: PromptSubmitResult) => void
+  const late = new Promise<PromptSubmitResult>(done => { enter = done })
+  const w = world(on, $, { files: READY, submit: late, stallLogThrows: true })
+  await w.turn()
+  await fires(w, 20)
+  // Both lines were tried: the timer went on after the first throw.
+  expect(stalls(w.log)).toEqual(['10 submit', '20 submit'])
+  enter({ text: 'entered' })
+  await w.clock.settle()
+  expect(statuses(w.ledger())).toEqual(['submitting', 'submitted'])
+  expect(w.files.has(`${PROCESSED}/a.json`)).toBe(true)
 })
 
 for (const stalled of [CYCLE, LOG]) test(`a late ${stalled === LOG ? 'ledger' : 'hold'} read cannot submit or write after the replacement delivered a lifecycle leg`, CONFIGURED, async ($, on) => {

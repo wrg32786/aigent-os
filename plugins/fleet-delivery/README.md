@@ -174,6 +174,8 @@ With no log, or a log with no seed line, delivery holds with `ledger-missing` wh
 
 The timer gives a tick five minutes and extends that bound to cover a turn wait and each submit window. If the tick had already sent the submit when the timer abandoned it, and no answer has been recorded by the time the next tick recovers the claim, the item is marked `submitting:unresolved` with `tick abandoned after N ms` in its detail. It stays so until its late answer lands or it is reconciled. Check the transcript before reconciling it.
 
+From 0.4.5, when the 30 s timer keeps finding the same tick still in flight, the mod logs `fleet-delivery: tick in flight for <N> fires (<M> min), at stage <S>` at the 10th such fire in a row and again at the 20th, 40th, 80th and so on, with the minutes on the mod's own clock and the last step that tick entered (`pid` if none), and like every `$.ui.log` line it is also written to the session transcript.
+
 Delivery is at most once: an item whose outcome is unknown is never sent again on the mod's own judgment. Only a proven rejection or the operator's `/delivery-reconcile` makes it eligible again. If the operator reconciles an item as not delivered and its late start then lands anyway, the mod records `submitted`, and the item may have been delivered twice: check the transcript before reconciling.
 
 Migration: legacy null-pid (or non-integer-pid) tickets for this seat are NOT removed by 0.3.0: their owning submit may still be pending across the reload, so they are retained like unreadable or unparsable bodies, and the companion supervisor (agent-room PR #16) names them in its deferral alert. Once the seat's transcript shows the old submit settled (or the owning process is gone), delete the named file by hand.
