@@ -45,7 +45,8 @@ type World = {
   // A race during a pointer's asynchronous hold checks.
   beforeFileRead?: (path: string) => Promise<void>
   beforeStateSet?: (key: string) => Promise<void>
-  // $.ui.log throws on the stall line (0.4.5), after the line is recorded.
+  // The host's ui.log hook throws on the stall line (0.4.5), after recording the attempt; the
+  // plugin's $.ui.log call does not throw (the kit cannot make it).
   stallLogThrows?: boolean
   beforeLogWrite?: () => Promise<void>
   beforeLogRename?: () => Promise<void>
@@ -345,7 +346,10 @@ function seat(on: On, world: World = {}) {
   })
   on('ui.log', ($, e) => {
     log.push(`log ${e.text}`)
-    if (world.stallLogThrows && e.text.startsWith('fleet-delivery: tick in flight')) throw new Error('log refused')
+    if (world.stallLogThrows && e.text.startsWith('fleet-delivery: tick in flight')) {
+      refused.count++
+      throw new Error('log refused')
+    }
     return { value: undefined }
   })
   on('turn.complete', () => ({ text: '' }))
@@ -388,10 +392,12 @@ function seat(on: On, world: World = {}) {
     const all = (held.value ?? {}) as Record<string, Entries>
     slots.set('ledger', { value: { ...all, alpha: { ...(all.alpha ?? {}), [id]: entry } }, version: held.version + 1 })
   }
+  // Stall lines the ui.log hook refused (stallLogThrows).
+  const refused = { count: 0 }
   const beforeRead = (run: () => void) => {
     world.beforeRead = run
   }
-  return { wipe, pidChecks, onLogRead, setHeld, writes, dirs, sweeps, beforeMove, beforeRead, files, inboxAtSubmit, claimedAtSubmit, processedAtSubmit, runs, moves, logAtMove, store, storeCalls, storeUp, reload, failNext, held, log, box, clock, ledger, lastStatus }
+  return { refused, wipe, pidChecks, onLogRead, setHeld, writes, dirs, sweeps, beforeMove, beforeRead, files, inboxAtSubmit, claimedAtSubmit, processedAtSubmit, runs, moves, logAtMove, store, storeCalls, storeUp, reload, failNext, held, log, box, clock, ledger, lastStatus }
 }
 
 const submits = (log: string[]) => log.filter(line => line.startsWith('submit '))
@@ -527,8 +533,9 @@ test('stall line: a refused log reaches neither the tick nor the timer', LONG_WI
   await w.turn()
   await fires(w, 20)
   // The host's log hook throws; the kit cannot make the plugin's own $.ui.log
-  // throw. Both lines were tried: the timer went on after the first refusal.
+  // throw. Both lines were tried and refused: the timer went on after the first.
   expect(stalls(w.log)).toEqual(['10 submit', '20 submit'])
+  expect(w.refused.count).toBe(2)
   enter({ text: 'entered' })
   await w.clock.settle()
   expect(statuses(w.ledger())).toEqual(['submitting', 'submitted'])
