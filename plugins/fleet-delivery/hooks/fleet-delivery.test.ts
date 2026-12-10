@@ -480,6 +480,22 @@ test('stall line: a second flight after the first starts its own count', LONG_WI
   expect(stalls(w.log)).toEqual(['10 submit', '10 submit'])
 })
 
+// A tick stuck while it records a deferral names that step, not the one
+// before it: a busy composer, and a rejected submit. IMPORTED (below) spares
+// the first log write for the store-import marker.
+for (const path of ['composer-busy', 'submit-rejected'] as const) test(`stall line: a tick stuck recording deferred:${path} is at stage record`, CONFIGURED, async ($, on) => {
+  const files = { ...READY, [LOG]: `${SEED}${IMPORTED}` }
+  const opts: World = path === 'composer-busy' ? { files, draft: 'typing' } : { files, submit: 'reject' }
+  // The deferral's log write never answers: the claim line comes first when a submit was sent.
+  let writes = 0
+  const stuck = path === 'composer-busy' ? 0 : 1
+  opts.beforeLogWrite = () => (writes++ === stuck ? new Promise<void>(() => {}) : Promise.resolve())
+  const w = world(on, $, opts)
+  await w.turn()
+  await fires(w, 10)
+  expect(stalls(w.log)).toEqual(['10 record'])
+})
+
 test('stall line: a $.ui.log that throws reaches neither the tick nor the timer', LONG_WINDOW, async ($, on) => {
   let enter!: (value: PromptSubmitResult) => void
   const late = new Promise<PromptSubmitResult>(done => { enter = done })

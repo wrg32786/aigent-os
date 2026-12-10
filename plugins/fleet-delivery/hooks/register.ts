@@ -1383,6 +1383,7 @@ async function tick($: $, start = lastTickAt): Promise<void> {
       status(`delivery: mod · ${queued} queued${unresolved ? ` · ${unresolved} unresolved` : ''}${extra}${heldNote}`)
 
     if (hold) {
+      flight.stage = 'record'
       for (const item of queue) {
         await record($, w, item, 'deferred:refresh-hold', entry => !isFinal(entry) && entry?.status !== 'deferred:refresh-hold', { detail: hold })
       }
@@ -1391,6 +1392,7 @@ async function tick($: $, start = lastTickAt): Promise<void> {
     }
     const frozen = freeze?.reason ?? null
     if (frozen) {
+      flight.stage = 'record'
       const live: Item[] = []
       let deferred = 0
       for (const item of queue) {
@@ -1432,6 +1434,7 @@ async function tick($: $, start = lastTickAt): Promise<void> {
       queue = legs
     }
     if (!ownerPid && config.roomRoot) {
+      flight.stage = 'record'
       for (const item of queue) {
         await record($, w, item, 'deferred:admission-no-pid', entry => !isFinal(entry) && entry?.status !== 'deferred:admission-no-pid')
       }
@@ -1439,6 +1442,7 @@ async function tick($: $, start = lastTickAt): Promise<void> {
       return
     }
     if (admissionFailure !== undefined) {
+      flight.stage = 'record'
       for (const item of queue) {
         await record($, w, item, 'deferred:admission-unwritable', entry => !isFinal(entry) && entry?.status !== 'deferred:admission-unwritable', { detail: admissionFailure })
       }
@@ -1487,6 +1491,7 @@ async function tick($: $, start = lastTickAt): Promise<void> {
       checkGeneration(w.gen)
       flight.stage = 'prompt-read'
       if ((await $.prompt.read()).text !== '') {
+        flight.stage = 'record'
         await record($, w, item, 'deferred:composer-busy', entry => !isFinal(entry) && entry?.status !== 'deferred:composer-busy')
         show(' · composer busy')
         return
@@ -1495,6 +1500,7 @@ async function tick($: $, start = lastTickAt): Promise<void> {
       const loaded = await item.load()
       if (loaded === null) continue
       if ('error' in loaded) {
+        flight.stage = 'record'
         await record($, w, item, loaded.error, entry => !isFinal(entry))
         return
       }
@@ -1509,6 +1515,7 @@ async function tick($: $, start = lastTickAt): Promise<void> {
         if (claim === 'admitted') continue
         claimTries++
         if (claim !== 'moved') {
+          flight.stage = 'record'
           const folder = config.roomRoot ? await exists($, inboxDir(w)) : false
           const down = folder === false
           const consumed = folder === true && claim === 'absent'
@@ -1543,6 +1550,7 @@ async function tick($: $, start = lastTickAt): Promise<void> {
       // nothing.
       const own = (entry: FleetDeliveryEntry | undefined) => isUnresolved(entry) && entry?.attempts === attempts
       const settle = async (entered: Awaited<ReturnType<$['prompt']['submit']>>, place = w) => {
+        flight.stage = 'record'
         if (entered.drop !== undefined) {
           if (await record($, place, item, 'dropped', own, { attempts, detail: clean(entered.drop, 200) })) {
             await restoreRoomFile($, place, item, { status: 'dropped', attempts })
@@ -1570,10 +1578,12 @@ async function tick($: $, start = lastTickAt): Promise<void> {
         }
       }
       const rejected = async (place = w) => {
+        flight.stage = 'record'
         const status = retry('submit-rejected', attempts)
         if ((await record($, place, item, status, own, { attempts })) && status.startsWith('error:')) await restoreRoomFile($, place, item, { status, attempts })
       }
       const defer = async (reason: string, detail?: string, consumesRetry = false, admission = false) => {
+        flight.stage = 'record'
         const status = consumesRetry ? retry(reason, attempts) : `deferred:${reason}`
         const count = consumesRetry ? attempts : attempts - 1
         // No submitting line was persisted for a failed admission. Restore
@@ -1589,6 +1599,7 @@ async function tick($: $, start = lastTickAt): Promise<void> {
       // Delay the durable submitting line until publication succeeds, so a
       // repeated no-cost admission failure does not churn two ledger lines.
       try { await assertCurrent($, w) } catch (error) {
+        flight.stage = 'record'
         await undoReservation()
         throw error
       }
@@ -1639,10 +1650,12 @@ async function tick($: $, start = lastTickAt): Promise<void> {
       flight.stage = 'log-write'
       try {
         if (!(await record($, w, item, 'submitting', own, claimExtra, true))) {
+          flight.stage = 'record'
           await removeTicket()
           return
         }
       } catch (error) {
+        flight.stage = 'record'
         await undoReservation()
         // Always release our ticket here, Superseded included: when the
         // successor's settleStale has already marked this reservation
@@ -1665,6 +1678,7 @@ async function tick($: $, start = lastTickAt): Promise<void> {
       const refreeze = recheck ? null : await supervisorHold($, w)
       const blocked = recheck ? 'refresh-hold' : refreeze && !passesFreeze(refreeze, loaded) ? refreeze.reason : null
       if (blocked) {
+        flight.stage = 'record'
         await removeTicket()
         await defer(blocked, recheck ?? undefined)
         return
