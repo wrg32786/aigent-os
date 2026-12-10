@@ -1,7 +1,7 @@
 // harness-docs-current.test.mjs -- docs and skills describe the harness as it runs now:
 // no live use of the retired /open and /close verbs, no claim that live telemetry is
-// unused, the model-tier guard described only as what it checks, and the active-state
-// updater credited to what runs it.
+// unused, the model-tier and live-path guards described only as what they check, and the
+// active-state updater credited to what runs it.
 // Run: node --test daemons/tests/harness-docs-current.test.mjs
 
 import assert from 'node:assert/strict';
@@ -54,6 +54,17 @@ test('the model-tier guard is described only as what it checks', () => {
   ];
   for (const rel of ['docs/model-routing-enforcement.md', 'README.md', 'CHANGELOG.md', 'daemons/model-tier-guard.mjs']) {
     for (const claim of claims) assert.doesNotMatch(read(rel), claim, `${rel} still claims ${claim}`);
+  }
+});
+
+test('the live-path guard is described only as what it checks', () => {
+  assert.match(read('daemons/live-path-guard.mjs'), /shortcut: reads literal targets of git worktree remove, rm -r and Remove-Item -Recurse only/);
+  assert.match(read('CHANGELOG.md'), /It does not see `mv`, `robocopy`, `rm` with a glob/);
+  assert.match(read('docs/advanced-setup.md'), /`daemons\/live-path-guard\.mjs` \| PreToolUse \(Bash, PowerShell\) \| Refuses `git worktree remove`, `rm -r` or `Remove-Item -Recurse` of a literal folder/);
+  for (const rel of ['README.md', 'CHANGELOG.md', 'docs/advanced-setup.md', 'daemons/live-path-guard.mjs']) {
+    for (const claim of [/(every|any) (recursive )?removal/i, /cannot (delete|remove) a (live|folder)/i]) {
+      assert.doesNotMatch(read(rel), claim, `${rel} still claims ${claim}`);
+    }
   }
 });
 
