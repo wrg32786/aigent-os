@@ -7,6 +7,10 @@
 //   - git -C <repo> is not a removal target; MSYS and backslash spellings are read
 //   - a worktree removal whose target is a variable is refused until the list went through --check
 //   - commands that remove nothing pass; bad input fails open
+//   - only a removal in command position counts, and its words are read through quotes and escapes
+//   - registries are parsed: a malformed file names nothing, and plugin is not plugin space
+//   - an unnamed child of a live folder passes; git -C <dir> resolves a relative worktree target
+//   - a 200 KB command, a FIFO among the config files and a passed deadline do not hang the hook
 //   - --check exits 1 for a live path and 0 otherwise, and reads CLAUDE_CONFIG_DIR, not ~/.claude, when it is set
 //
 // Every file it reads lives under a temp dir: HOME, CLAUDE_CONFIG_DIR and the project are all fixtures.
@@ -24,14 +28,17 @@ const TMP = path.join(os.tmpdir(), `live-path-guard-test-${process.pid}`);
 const home = path.join(TMP, 'home'), configDir = path.join(TMP, 'config'), root = path.join(TMP, 'root'), dev = path.join(TMP, 'dev');
 const market = path.join(dev, 'market-wt'), tool = path.join(dev, 'tool-wt'), user = path.join(dev, 'user-wt');
 const idle = path.join(dev, 'idle-wt'), sibling = path.join(dev, 'market-wt-old'), homeOnly = path.join(dev, 'home-only-wt');
+const spaced = path.join(dev, 'plugin space'), plain = path.join(dev, 'plugin'), broken = path.join(dev, 'broken-wt');
 const fwd = (p) => p.replace(/\\/g, '/');
 const msys = (p) => fwd(p).replace(/^([A-Za-z]):/, (m, d) => '/' + d.toLowerCase());
 
 for (const d of [market, tool, user, idle, sibling, homeOnly, path.join(configDir, 'plugins'), path.join(home, '.claude', 'plugins'), path.join(root, '.claude')]) mkdirSync(d, { recursive: true });
-writeFileSync(path.join(configDir, 'plugins', 'known_marketplaces.json'), JSON.stringify({ ours: { source: { source: 'directory', path: market }, installLocation: market } }));
+writeFileSync(path.join(configDir, 'plugins', 'known_marketplaces.json'), JSON.stringify({ ours: { source: { source: 'directory', path: market }, installLocation: market }, spaced: { installLocation: spaced } }));
 writeFileSync(path.join(configDir, 'plugins', 'installed_plugins.json'), JSON.stringify({ version: 2, plugins: {} }));
 writeFileSync(path.join(configDir, 'settings.json'), JSON.stringify({ statusLine: { type: 'command', command: `bash "${fwd(user)}/status.sh"` } }));
 writeFileSync(path.join(root, '.claude', 'settings.local.json'), JSON.stringify({ hooks: { Stop: [{ matcher: '', hooks: [{ type: 'command', command: `node "${tool}/hooks/check.mjs"` }] }] } }));
+// a settings file that does not parse, so Claude Code reads nothing from it
+writeFileSync(path.join(root, '.claude', 'settings.json'), `{ "statusLine": { "command": "bash ${fwd(broken)}/s.sh" }, `);
 // a registry in the default spot that CLAUDE_CONFIG_DIR replaces, so the hook must not read it
 writeFileSync(path.join(home, '.claude', 'plugins', 'known_marketplaces.json'), JSON.stringify({ old: { installLocation: homeOnly } }));
 const ctx = { home, configDir, root, cwd: dev };
@@ -60,9 +67,20 @@ ok('variable worktree target is refused', /--check/.test(decide('for d in $LIST;
 ok('variable worktree target passes after --check', decide('node daemons/live-path-guard.mjs --check $LIST && for d in $LIST; do git worktree remove "$d"; done', ctx) === null);
 ok('a listing passes', decide(`ls "${fwd(market)}"`, ctx) === null);
 ok('rm of one file passes', decide(`rm "${fwd(market)}/notes.txt"`, ctx) === null);
+ok('rm -r as an echo argument passes', decide(`echo rm -r "${fwd(market)}"`, ctx) === null);
+ok('git log of a live path passes', decide(`git log -- "${fwd(market)}"`, ctx) === null && decide(`git log --grep="cleanup; rm -r old" -- "${fwd(market)}"`, ctx) === null);
+ok('rm -r of a live path with spaces is refused', !!decide(`rm -r "${fwd(spaced)}"`, ctx) && !!decide(`rm -r ${fwd(dev)}/"plugin space"`, ctx) && !!decide(`rm -r ${fwd(dev)}/plugin\\ space`, ctx));
+ok('plugin is not plugin space', findLive(plain, ctx) === null && decide(`rm -r "${fwd(plain)}"`, ctx) === null);
+ok('a settings file that does not parse names nothing', findLive(broken, ctx) === null);
+ok('an unnamed child of a live folder passes, its parent is refused', decide(`rm -r "${fwd(market)}/cache"`, ctx) === null && !!decide(`rm -r "${fwd(dev)}"`, ctx));
+ok('git -C <dir> resolves a relative worktree target', !!decide(`git -C "${fwd(dev)}" worktree remove market-wt`, { ...ctx, cwd: root }) && !!decide(`git -C "${fwd(TMP)}" -C dev worktree remove market-wt`, { ...ctx, cwd: root }) && decide('git worktree remove market-wt', { ...ctx, cwd: root }) === null);
+ok('PowerShell keeps backslashes', !!decide(`Remove-Item ${market} -Recurse`, { ...ctx, tool: 'PowerShell' }));
+let late = null;
+try { decide(`rm -r "${fwd(market)}"`, { ...ctx, deadline: 0 }); } catch (e) { late = e; }
+ok('a check past its deadline throws, so the hook allows', /deadline/.test(String(late)), String(late));
 
 const env = { ...process.env, USERPROFILE: home, HOME: home, CLAUDE_CONFIG_DIR: configDir, CLAUDE_PROJECT_DIR: root };
-const hook = (payload) => spawnSync(process.execPath, [HOOK], { input: payload, env, encoding: 'utf8' });
+const hook = (payload, extra = {}) => spawnSync(process.execPath, [HOOK], { input: payload, env: { ...env, ...extra }, encoding: 'utf8', timeout: 5000 });
 const denied = hook(JSON.stringify({ tool_name: 'Bash', cwd: dev, tool_input: { command: `git worktree remove "${fwd(market)}"` } }));
 let out = null;
 try { out = JSON.parse(denied.stdout).hookSpecificOutput; } catch { /* checked below */ }
@@ -71,6 +89,16 @@ const allowed = hook(JSON.stringify({ tool_name: 'PowerShell', cwd: dev, tool_in
 ok('hook is silent on an idle removal', allowed.status === 0 && allowed.stdout === '', allowed.stdout + allowed.stderr);
 const junk = hook('not json');
 ok('hook fails open on bad input', junk.status === 0 && junk.stdout === '', junk.stdout + junk.stderr);
+const t0 = Date.now();
+const long = hook(JSON.stringify({ tool_name: 'Bash', cwd: dev, tool_input: { command: 'rm '.repeat(70000) } }));
+ok('a 200 KB command finishes well under 1 s', long.status === 0 && Date.now() - t0 < 1000, `status ${long.status} after ${Date.now() - t0} ms`);
+const fifoRoot = path.join(TMP, 'fifo-root');
+mkdirSync(path.join(fifoRoot, '.claude'), { recursive: true });
+if (process.platform !== 'win32' && spawnSync('mkfifo', [path.join(fifoRoot, '.claude', 'settings.local.json')]).status === 0) {
+  const f0 = Date.now();
+  const fifo = hook(JSON.stringify({ tool_name: 'Bash', cwd: dev, tool_input: { command: `rm -r "${fwd(market)}"` } }), { CLAUDE_PROJECT_DIR: fifoRoot });
+  ok('a FIFO among the config files does not hang the hook', fifo.status === 0 && Date.now() - f0 < 3000 && /known_marketplaces/.test(fifo.stdout), `status ${fifo.status} ${fifo.stdout}`);
+} else console.log('SKIP  a FIFO among the config files does not hang the hook (no mkfifo here)');
 const cli = spawnSync(process.execPath, [HOOK, '--check', market, idle, homeOnly], { env, encoding: 'utf8' });
 ok('--check exits 1 and lists only the live path', cli.status === 1 && cli.stdout.includes('market-wt') && !cli.stdout.includes('idle-wt') && !cli.stdout.includes('home-only-wt'), cli.stdout + cli.stderr);
 const clean = spawnSync(process.execPath, [HOOK, '--check', idle, homeOnly], { env, encoding: 'utf8' });

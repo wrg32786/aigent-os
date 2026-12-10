@@ -7,12 +7,22 @@
 // (<config dir>/plugins/known_marketplaces.json and installed_plugins.json), the user's <config dir>/settings.json,
 // and the project's .claude/settings.json and .claude/settings.local.json. The config dir is CLAUDE_CONFIG_DIR when
 // set, else ~/.claude. The way past a refusal is to remove the pointer first, so there is no override switch.
+// Each file is parsed as JSON: a string value that is an absolute path names that path, and a "command" value is split
+// into words first, so a path inside a hook command counts. A file that fails to parse names nothing. Paths compare by
+// whole components: removing a named folder or a parent of one is refused, an unnamed folder under a named one is not.
 //
 // For sweeps and scripts: node daemons/live-path-guard.mjs --check <path>...
 //   prints each live path and the file that names it; exit 1 if any is live.
-// As a hook it FAILS OPEN: any error or unreadable payload allows the call.
-// shortcut: reads literal targets of git worktree remove, rm -r and Remove-Item -Recurse only; mv, robocopy, rm with a
-// glob, a cd earlier in the command and paths built inside a script file are not seen. Upgrade when one removes something live.
+// As a hook it FAILS OPEN: any error, unreadable payload or a check still running after 3 s allows the call.
+// It reads only regular files and skips files on a \\server\share or //server/share path, so a FIFO or a stalled
+// share does not hang it.
+// shortcut: reads literal targets of git worktree remove, rm -r and Remove-Item -Recurse only, in command position: at the
+// start, or after ; & | ( ) or a newline, past do, then, if, sudo and VAR=value. Words are split on single quotes, double
+// quotes and the shell's escape character (backslash in Bash, backtick in PowerShell); variables, globs, $(...), PowerShell's
+// doubled quotes, heredoc bodies (read as commands) and # comments are not parsed. Not seen: mv, robocopy, rm with a glob, a
+// cd earlier in the command, a removal run through xargs, git rm, sh -c or eval, paths built inside a script file, anything
+// past the first 8 KB of a command, and a mapped drive letter on a stalled share. Upgrade when one removes something live.
+// On a case-sensitive macOS volume, lowercasing can treat two different folders as the same one.
 
 import { readFileSync, statSync, writeSync } from 'node:fs';
 import os from 'node:os';
@@ -26,9 +36,37 @@ function claudeConfigDir() {
   return configured.length > 0 ? configured : path.join(os.homedir(), '.claude');
 }
 
-// one spelling for every path: forward slashes, /c/ read as c:/, lower case except on Linux, whose names are case-sensitive
+const MAX_COMMAND = 8192; // characters of a command that are read
+const DEADLINE_MS = 3000; // well under the 8 s hook timeout
+const late = (deadline = Infinity) => { if (Date.now() > deadline) throw new Error('live-path-guard: past its deadline'); };
+
+// one spelling for every path: absolute, forward slashes, ~ and MSYS /c/ read, no trailing slash, lower case except on
+// Linux, whose names are case-sensitive
 const fold = process.platform === 'linux' ? (s) => s : (s) => s.toLowerCase();
-const norm = (s) => fold(String(s).replace(/\\+/g, '/').replace(/(^|[\s"'=(,])\/([a-z])\//gi, '$1$2:/'));
+function canon(p, base, home) {
+  let s = String(p).replace(/^~(?=$|[\\/])/, home);
+  if (process.platform === 'win32') s = s.replace(/^\/([a-zA-Z])\//, '$1:/'); // MSYS spelling of a drive
+  return fold(path.resolve(base, s).replace(/\\/g, '/')).replace(/(?<=.)\/+$/, '');
+}
+
+// the commands in a line, each a list of words; a separator outside quotes (; & | ( ) newline) ends a command, so && and || do too
+function commands(line, esc) {
+  const out = [[]];
+  let word = null, q = '';
+  const end = () => { if (word !== null) out[out.length - 1].push(word); word = null; };
+  for (let i = 0; i < line.length; i++) {
+    const c = line[i];
+    if (q === "'") { if (c === "'") q = ''; else word += c; continue; }
+    if (c === esc && i + 1 < line.length && (!q || `"$\`${esc}`.includes(line[i + 1]))) { if (line[++i] !== '\n') word = (word ?? '') + line[i]; continue; }
+    if (q) { if (c === '"') q = ''; else word += c; continue; }
+    if (c === "'" || c === '"') { q = c; word = word ?? ''; continue; }
+    if (/[;&|()\n]/.test(c)) { end(); out.push([]); continue; }
+    if (/\s/.test(c)) { end(); continue; }
+    word = (word ?? '') + c;
+  }
+  end();
+  return out;
+}
 
 // the registries Claude Code loads plugins from, the user's settings and this project's settings
 const liveFiles = (configDir, root) => [
@@ -39,52 +77,78 @@ const liveFiles = (configDir, root) => [
   path.join(root, '.claude', 'settings.local.json'),
 ];
 
-const texts = new Map();
-function liveTexts(configDir, root) {
+// every absolute path a parsed config value names; a "command" value is split into words, and --flag=<path> counts
+function collect(value, key, out, home) {
+  if (typeof value === 'string') {
+    const s = value.replace(/\\/g, '/');
+    const words = key === 'command' ? commands(s, '\\').flat().map((w) => w.slice(w.indexOf('=') + 1)) : [s];
+    for (const w of words) if (/^(?:[a-z]:\/|\/|~\/)/i.test(w)) out.push(canon(w, home, home));
+  } else if (value && typeof value === 'object') {
+    for (const [k, v] of Object.entries(value)) collect(v, k, out, home);
+  }
+}
+
+const named = new Map();
+function livePaths(configDir, root, home, deadline) {
   const key = `${configDir}|${root}`;
-  if (!texts.has(key)) {
+  if (!named.has(key)) {
     const out = [];
     for (const file of liveFiles(configDir, root)) {
-      try { if (statSync(file).size < 2e6) out.push([file, norm(readFileSync(file, 'utf8'))]); } catch { /* missing file names nothing */ }
+      late(deadline);
+      if (/^[\\/]{2}/.test(file)) continue; // a UNC share can stall a synchronous stat or read
+      try {
+        const st = statSync(file);
+        if (!st.isFile() || st.size >= 2e6) continue; // a FIFO would block the read
+        const paths = [];
+        collect(JSON.parse(readFileSync(file, 'utf8')), '', paths, home);
+        out.push([file, paths]);
+      } catch { /* missing or unparsable: names nothing */ }
     }
-    texts.set(key, out);
+    named.set(key, out);
   }
-  return texts.get(key);
+  return named.get(key);
 }
 
 const SELF = fileURLToPath(import.meta.url);
 const HERE_ROOT = path.join(path.dirname(SELF), '..');
 
 // null, or { path, file }: the first live file that names the target or something under it
-export function findLive(target, { home = os.homedir(), configDir = claudeConfigDir(), root = process.env.CLAUDE_PROJECT_DIR || HERE_ROOT, cwd = process.cwd() } = {}) {
-  let spelled = String(target).replace(/^~(?=$|[\\/])/, home);
-  if (process.platform === 'win32') spelled = spelled.replace(/^\/([a-zA-Z])\//, '$1:/'); // MSYS spelling of a drive
-  const t = norm(path.resolve(cwd, spelled)).replace(/\/+$/, '');
-  if (!t) return null;
-  // the next character must end the name, so /work/tree does not match /work/tree-old
-  const re = new RegExp(t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '(?![\\w.-])');
-  for (const [file, text] of liveTexts(configDir, root)) if (re.test(text)) return { path: t, file };
+export function findLive(target, { home = os.homedir(), configDir = claudeConfigDir(), root = process.env.CLAUDE_PROJECT_DIR || HERE_ROOT, cwd = process.cwd(), deadline } = {}) {
+  const t = canon(target, cwd, home);
+  const under = t.endsWith('/') ? t : `${t}/`;
+  for (const [file, paths] of livePaths(configDir, root, home, deadline)) if (paths.some((p) => p === t || p.startsWith(under))) return { path: t, file };
   return null;
 }
 
 const BLIND = `[live-path-guard] git worktree remove with a variable or glob target, so the folders cannot be read here. Put \`node "${SELF.replace(/\\/g, '/')}" --check <the same paths> &&\` in front of the removal: it stops the command when any path is live.`;
+const LEAD = /^(?:do|then|else|elif|if|while|until|time|sudo|!|\{|[a-z_]\w*=.*)$/i;
+const RM = /^(?:rm|remove-item|ri|del|rmdir|rd)$/;
+const RECURSIVE = /^-[a-z]{0,3}r[a-z]{0,3}$|^--recursive$|^-recurse$/;
 
-// null to allow, or the reason to refuse
+// null to allow, or the reason to refuse. ctx: { cwd, tool, home, configDir, root, deadline }
 export function decide(command, ctx = {}) {
-  const cmd = String(command || '');
+  const cmd = String(command || '').slice(0, MAX_COMMAND);
   if (!/worktree\s+remove|\brm\b|remove-item|\brmdir\b|\brd\b|\bri\b|\bdel\b/i.test(cmd)) return null;
   const checked = /live-path-guard\.mjs["']?\s+--check/.test(cmd);
-  for (const seg of cmd.split(/\|\||&&|[;|\n]/)) {
-    const words = [...seg.matchAll(/"([^"]*)"|'([^']*)'|(\S+)/g)].map((m) => m[1] ?? m[2] ?? m[3]);
+  const home = ctx.home ?? os.homedir();
+  for (const words of commands(cmd, ctx.tool === 'PowerShell' ? '`' : '\\')) {
+    late(ctx.deadline);
+    let k = 0, at = -1, wt = false, cwd = ctx.cwd ?? process.cwd();
+    while (LEAD.test(words[k] ?? '')) k++;
     const low = words.map((w) => w.toLowerCase());
-    const recursive = (i) => low.slice(i + 1).some((x) => /^-[a-z]{0,3}r[a-z]{0,3}$|^--recursive$|^-recurse$/.test(x));
-    const wt = low.findIndex((w, i) => w === 'worktree' && low[i + 1] === 'remove' && low.slice(0, i).includes('git'));
-    const at = wt >= 0 ? wt + 1 : low.findIndex((w, i) => /^(?:rm|remove-item|ri|del|rmdir|rd)$/.test(w) && recursive(i));
+    if (low[k] === 'git') {
+      let i = k + 1;
+      for (; /^-/.test(words[i] ?? ''); i++) {
+        if (words[i] === '-C') cwd = canon(words[++i] ?? '', cwd, home); // a later -C reads against the one before, as in git
+        else if (/^(?:-c|--git-dir|--work-tree|--namespace)$/.test(words[i])) i++;
+      }
+      if (low[i] === 'worktree' && low[i + 1] === 'remove') { at = i + 1; wt = true; }
+    } else if (RM.test(low[k] ?? '') && low.some((x, j) => j > k && RECURSIVE.test(x))) at = k;
     if (at < 0) continue;
     for (const w of words.slice(at + 1)) {
-      if (/^-|^\d*>/.test(w)) continue;
-      if (/[$`*?]/.test(w)) { if (wt >= 0 && !checked) return BLIND; continue; }
-      const hit = findLive(w, ctx);
+      if (!w || /^-|^\d*>/.test(w)) continue;
+      if (/[$`*?]/.test(w)) { if (wt && !checked) return BLIND; continue; }
+      const hit = findLive(w, { ...ctx, home, cwd });
       if (hit) return `[live-path-guard] Not removed: ${w} is named by ${hit.file} (the folder or something under it), so something live reads from it. If the folder is finished, take that pointer out first. There is no override.`;
     }
   }
@@ -97,11 +161,12 @@ function main() {
     for (const p of process.argv.slice(3)) { const hit = findLive(p); if (hit) { live++; console.log(`${p}\tLIVE, named by ${hit.file}`); } }
     process.exit(live ? 1 : 0);
   }
+  const deadline = Date.now() + DEADLINE_MS;
   try {
     const payload = JSON.parse(readFileSync(0, 'utf8'));
     const command = payload && payload.tool_input && payload.tool_input.command;
     if (typeof command !== 'string') return;
-    const reason = decide(command, { cwd: payload.cwd || process.cwd() });
+    const reason = decide(command, { cwd: payload.cwd || process.cwd(), tool: payload.tool_name, deadline });
     if (reason) writeSync(1, JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: reason } }));
   } catch { /* fail open: this hook is never the reason a session cannot work */ }
 }
