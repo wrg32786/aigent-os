@@ -23,7 +23,7 @@ Background curation tier. Reviews staged candidates and asks the operator to:
 
 ## When to run
 
-- At `/close` (auto, surface candidates)
+- After `/context-capsule` stages candidates
 - When `/body-check` reports `memory_candidate_backlog > 10`
 - Manually when the operator asks
 - On the documented seven-day vault-maintenance cadence

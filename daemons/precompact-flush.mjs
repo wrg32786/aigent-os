@@ -10,8 +10,9 @@
 // TIMEOUT BUDGET: the inner flush gets 6000ms. This is NOT slack — node
 // cold-start on Windows is ~1.6s idle and worse under AV/disk load, so a
 // too-tight inner timeout would spuriously classify a healthy-but-slow worker
-// as failed. 6000ms inner + fast ToC read fits inside the ≥10000ms OUTER hook
-// timeout (see .claude/settings.json.template and docs/zero-leak-flush.md).
+// as failed. 6000ms inner + fast ToC read fits inside the OUTER hook timeout,
+// which is in seconds: the template gives this hook 10 (its hooks use 5 to 10;
+// see .claude/settings.json.template and docs/zero-leak-flush.md).
 //
 // Concurrency: the flush runs the same worker as the Stop hook — the worker's
 // per-session lock serializes them; a lock loss just means the Stop side is
@@ -243,7 +244,11 @@ try {
   // writeSync (not stdout.write): the ToC is the compactor's re-grounding
   // pointer; an async write truncated by the imminent process.exit (the same
   // Windows pitfall the strict-mode block path avoids) would silently drop it.
-  try { writeSync(1, out.join('\n').slice(0, 6000) + '\n'); } catch { /* nothing more to do at exit */ }
+  const toc = out.join('\n');
+  const cut = '\n[TRUNCATED: the end of this block was cut to fit its size budget]';
+  try {
+    writeSync(1, (toc.length > 6000 ? toc.slice(0, 6000 - cut.length) + cut : toc) + '\n');
+  } catch { /* nothing more to do at exit */ }
 } catch (e) {
   logErr(process.env.AIGENT_ROOT || process.env.CLAUDE_PROJECT_DIR || '', 'precompact-flush', `outer: ${e?.stack || e}`);
 }

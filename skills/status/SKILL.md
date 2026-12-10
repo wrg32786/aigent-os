@@ -32,7 +32,7 @@ Reflexes:   {list of true reflexes, or "none"}
    - should_capsule → "Context pressure high — capsule recommended"
    - should_digest → "Memory backlog >30 — /digest recommended"  
    - should_skill_hunt → "Open skill gaps — /skill-hunt queued"
-   - should_close → "Session >2hr — consider /close"
+   - should_close → "Session >2hr: consider /context-capsule"
    - should_escalate → "Blocked items — escalation needed"
 
 ## Output format
@@ -44,7 +44,7 @@ Keep it tight. Terminal-style. No prose. No headers. Just the state.
 ```
 Mode:       active
 Objective:  Build runtime state layer
-Next:       Wire /open and /close to read ACTIVE_STATE
+Next:       Wire /resume and /context-capsule to read ACTIVE_STATE
 Pressure:   context low, memory medium, token low
 Capsule:    2026-05-08-session38-close (active)
 Blocked:    0 items
@@ -58,4 +58,4 @@ Reflexes:   digest — Memory backlog >30
 - `memory/runtime/README.md` — schema docs
 - `daemons/runtime/update-active-state.py` — the computer
 - `/body-check` — deeper vital signs (somatic layer)
-- `/open` and `/close` — compute state as part of session lifecycle
+- The retired `/open` and `/close` skills ran the updater; `/resume` and `/context-capsule` do not, so `/status` runs it

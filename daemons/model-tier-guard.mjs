@@ -1,25 +1,29 @@
 #!/usr/bin/env node
-// model-tier-guard.mjs -- PreToolUse(Agent) check that makes "aigent-OS routes
-// by model tier" true at dispatch time instead of merely documented.
+// model-tier-guard.mjs -- PreToolUse(Agent) check of the `model` argument on an
+// Agent call against the declared tier of the named aigent-OS agent.
 //
 // system/09_subagent_manifest.md's "Model: Fast/Mid/Frontier" field and each
-// vault/agents/<Name>.md's `model:` frontmatter scalar are a CONVENTION for the
-// operating Claude to follow -- nothing upstream reads that field at dispatch
-// time today. This hook closes that gap for the one dispatch shape aigent-OS
-// can actually see: the Agent tool call itself.
+// vault/agents/<Name>.md's `model:` frontmatter scalar declare an agent's tier.
+// This hook sees only the Agent call and the one agent directory it reads. It
+// cannot see CLAUDE_CODE_SUBAGENT_MODEL or CLAUDE_CODE_SUBAGENT_MODEL_FORCE, or a
+// nested, managed or CLI definition of the same name, any of which can decide
+// the model the host actually runs.
 //
-// DEFAULT (advisory): a live mismatch prints a specific, named correction to
-// stdout and lets the dispatch proceed. This mirrors the repo's own
+// DEFAULT (advisory): an omitted model is silent, since the host usually runs
+// the definition's own `model:`. An explicit, different model gets a specific,
+// named correction as PreToolUse additionalContext (plain PreToolUse stdout
+// never reaches the model) and the dispatch proceeds. This mirrors the repo's own
 // suggest-don't-block doctrine (see vault/concepts/Suggestion Credibility.md,
 // vault/concepts/Caddy.md -- both argue PreToolUse hooks that block on a guess
-// destroy the signal channel with false-positive noise). It is still a real
-// enforcement mechanism, not documentation: it fires per-dispatch against the
-// ACTUAL agent being invoked, with the ACTUAL model requested, not a static
-// rule read once at session start and never checked again.
+// destroy the signal channel with false-positive noise). It runs on every Agent
+// call that names an agent it finds by name in the one directory it reads, and
+// compares the model that call requests; a same-name definition elsewhere, or
+// an environment override, is not seen.
 //
 // OPT-IN hard gate (mirrors precompact-flush.mjs's LIFECYCLE_PRECOMPACT_STRICT
-// precedent): AIGENT_MODEL_GUARD=enforce turns a mismatch into decision:block
-// + exit 2, forcing a corrected redispatch before the agent runs at all.
+// precedent): AIGENT_MODEL_GUARD=enforce turns an explicit, different model, or
+// an omitted one, into decision:block + exit 2, so the call names the declared
+// tier before the agent runs.
 //
 // Only acts on subagent_type values that resolve to an installed aigent-OS
 // agent definition (.claude/agents/<name>.md at runtime; vault/agents/<name>.md
@@ -79,14 +83,23 @@ try {
   const def = findAgentDef(root, subagentType);
   if (!def || !def.model) process.exit(0);
 
-  if (requestedModel && requestedModel.toLowerCase() === def.model.toLowerCase()) process.exit(0); // matched -- silent, no noise on the happy path
+  const enforce = process.env.AIGENT_MODEL_GUARD === 'enforce';
+  if (requestedModel && requestedModel.toLowerCase() === def.model.toLowerCase()) process.exit(0); // matched
+  // Advisory mode stays silent on an omitted model. Enforce mode denies it, as it always has.
+  if (!requestedModel && !enforce) process.exit(0);
 
-  const actual = requestedModel ? inert(requestedModel, 80) : '(none -- silently inherits the caller\'s model)';
-  const reason = `[MODEL-TIER] agent ${inert(def.name, 120)} is defined to run on model ${inert(def.model, 80)} `
-    + `(${inert(def.file, 160)}); this dispatch specified ${actual}. `
-    + `Add model ${inert(def.model, 80)} to this Agent call before dispatching ${inert(def.name, 120)}.`;
+  const declared = `[MODEL-TIER] agent ${inert(def.name, 120)} is defined to run on model ${inert(def.model, 80)} `
+    + `(${inert(def.file, 160)}); `;
+  // In enforce mode an omitted model is denied too, so the only instruction offered is to pass the declared model.
+  const reason = requestedModel
+    ? `${declared}this dispatch overrides it with ${inert(requestedModel, 80)}. `
+      + (enforce
+        ? `Pass model ${inert(def.model, 80)} on this Agent call.`
+        : `Drop the model argument from this Agent call, or pass ${inert(def.model, 80)}.`)
+    : `${declared}this dispatch omits model, and enforce mode requires it. `
+      + `Add model ${inert(def.model, 80)} to this Agent call before dispatching ${inert(def.name, 120)}.`;
 
-  if (process.env.AIGENT_MODEL_GUARD === 'enforce') {
+  if (enforce) {
     // Mirrors precompact-flush.mjs's opt-in strict gate: benign by default,
     // a hard block only for operators who explicitly asked for the guarantee.
     try { writeSync(1, JSON.stringify({ decision: 'block', reason })); } catch { /* exit code still blocks */ }
@@ -94,7 +107,10 @@ try {
     process.exit(2);
   }
 
-  try { writeSync(1, reason + '\n'); } catch { /* advisory only -- never fail the dispatch over a print */ }
+  // Plain PreToolUse stdout does not reach the model; additionalContext does.
+  try {
+    writeSync(1, JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', additionalContext: reason } }));
+  } catch { /* advisory only -- never fail the dispatch over a print */ }
 } catch (e) {
   logErr(process.env.AIGENT_ROOT || process.env.CLAUDE_PROJECT_DIR || '', 'model-tier-guard', `outer: ${e?.stack || e}`);
 }

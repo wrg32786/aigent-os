@@ -40,7 +40,7 @@ test('a cycle waiting past the bound gets ONE nudge, recorded for the transport'
   try {
     assert.equal(nudgeFor({ payload, env: f.env, now: () => T0 + NUDGE_AFTER_MS - 1 }), null, 'not before a minute of waiting');
     const text = nudgeFor({ payload, env: f.env, now: () => T0 + 5 * 60_000 });
-    assert.match(text, /at 86% of its context refresh threshold/);
+    assert.match(text, /A context refresh cycle is open for this session/);
     assert.match(text, /run the context-capsule skill now/);
     assert.match(text, /end your turn/);
     const marker = JSON.parse(fs.readFileSync(path.join(f.runtime, NUDGE_FILE), 'utf8'));
@@ -50,6 +50,19 @@ test('a cycle waiting past the bound gets ONE nudge, recorded for the transport'
     f.writeCycle(waiting({ cycle_id: 'cyc-158' }));
     assert.ok(nudgeFor({ payload, env: f.env, now: () => T0 + 16 * 60_000 }), 'a new cycle is nudged again');
   } finally { f.done(); }
+});
+
+test('the nudge claims only an open cycle, whatever the latest reading says', () => {
+  // A reading equal to the threshold opens a cycle, and a newer, lower reading can arrive while it is live.
+  for (const reading of [80, 74]) {
+    const f = fixture(waiting());
+    try {
+      fs.writeFileSync(path.join(f.env.HOME, '.claude', 'ctx-refresh', `${SESSION}.json`), JSON.stringify({ used_percentage: reading }));
+      const text = nudgeFor({ payload, env: f.env, now: () => T0 + 5 * 60_000 });
+      assert.match(text, /A context refresh cycle is open for this session/, String(reading));
+      assert.doesNotMatch(text, /past its context refresh threshold|% of its context window/, String(reading));
+    } finally { f.done(); }
+  }
 });
 
 test('no nudge: another session, a cycle not waiting for a capsule, no cycle, the kill switch', () => {
@@ -249,7 +262,7 @@ test('Stop: a cycle in pressure is asked at once, before the PostToolUse minute'
   try {
     const text = nudgeFor({ payload: stopPayload, env: f.env, now: () => T0 + 5000 });
     assert.match(text, /Before you stop: run the context-capsule skill now/);
-    assert.match(text, /at 86% of its context refresh threshold/);
+    assert.match(text, /A context refresh cycle is open for this session/);
     assert.match(text, /put it in the capsule's waiting_on/, 'F4: an open question survives the clear');
     assert.equal(JSON.parse(fs.readFileSync(path.join(f.runtime, NUDGE_FILE), 'utf8')).cycle_id, 'cyc-157');
     assert.equal(nudgeFor({ payload: stopPayload, env: f.env, now: () => T0 + 6000 }), null, 'once per cycle');

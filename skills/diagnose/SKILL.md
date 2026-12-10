@@ -11,7 +11,7 @@ Most failures in an aigent-OS install aren't bugs in any single component — th
 
 - "It used to work, now it doesn't"
 - A skill you expect is not being invoked
-- `/open` produces incomplete context
+- `/resume` produces incomplete context
 - Hooks not firing
 - Wikilinks not resolving
 - AI behavior changed unexpectedly after an update
@@ -49,7 +49,7 @@ LAYER 5 — Vault Content
    - Wikilinks resolve? (run /system-check Tier 4)
    - Heat index up to date?
    - Memory layer current?
-   Check if symptom is "AI doesn't know about X" or "/open missed Y."
+   Check if symptom is "AI doesn't know about X" or "/resume missed Y."
 
 LAYER 4 — Daemons
    - Heat compute daemon ran recently?

@@ -25,8 +25,8 @@ or treats an agent-authored claim as verification.
 - Dream synthesis: `vault/memory/DREAM_LOG.md`.
 - The documented `memory/` fallback is valid only for minimal installations.
 - Any older `runtime/DREAM_LOG.md` copy is not an input or output.
-- `/close` and `/nightly` invoke this protocol instead of carrying a competing
-  inline writer.
+- `/nightly` invokes this protocol (the retired `/close` did too) instead of carrying
+  a competing inline writer.
 - Candidate status transitions also go through this writer.
 
 ## Invocation

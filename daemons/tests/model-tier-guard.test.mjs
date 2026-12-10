@@ -2,9 +2,11 @@
 //
 // Proves the contract of daemons/model-tier-guard.mjs:
 //   - a dispatch matching its declared model: passes silently, exit 0
-//   - a dispatch to one of our named agents with the WRONG (or no) model
-//     prints a named [MODEL-TIER] correction, DEFAULT exit 0 (advisory --
-//     never blocks unless the operator opted in)
+//   - a dispatch that omits model passes silently in advisory mode, and is
+//     denied in enforce mode (the guard cannot see what the host will run)
+//   - a dispatch to one of our named agents with an explicit, WRONG model
+//     gets a named [MODEL-TIER] correction as PreToolUse additionalContext,
+//     DEFAULT exit 0 (advisory -- never blocks unless the operator opted in)
 //   - AIGENT_MODEL_GUARD=enforce turns that same mismatch into
 //     decision:block + exit 2
 //   - a subagent_type that doesn't match any installed agent definition (a
@@ -38,6 +40,14 @@ const run = (input, root, env = {}) => spawnSync(process.execPath, [GUARD], {
   env: { ...process.env, AIGENT_ROOT: root, CLAUDE_PROJECT_DIR: '', AIGENT_MODEL_GUARD: '', ...env },
 });
 
+// The advisory text the model sees: PreToolUse hookSpecificOutput.additionalContext.
+const advisory = (stdout) => {
+  try {
+    const o = JSON.parse(stdout).hookSpecificOutput;
+    return o.hookEventName === 'PreToolUse' ? o.additionalContext : '';
+  } catch { return ''; }
+};
+
 const dispatch = (subagent_type, model) => JSON.stringify({
   tool_name: 'Agent',
   tool_input: { subagent_type, ...(model !== undefined ? { model } : {}), description: 'test dispatch' },
@@ -67,18 +77,43 @@ writeFileSync(path.join(RUNTIME, '.claude', 'agents', 'Lyra.md'), agentDoc('Lyra
 {
   const r = run(dispatch('Lyra', 'opus'), RUNTIME);
   check('wrong model: DEFAULT advisory, exit 0', r.status === 0, `status=${r.status}`);
-  check('wrong model: names quoted agent, tier, and request data',
-    /\[MODEL-TIER\] agent "Lyra" is defined to run on model "sonnet"/.test(r.stdout)
-      && /this dispatch specified "opus"/.test(r.stdout),
+  check('wrong model: additionalContext names quoted agent, tier, and request data',
+    /\[MODEL-TIER\] agent "Lyra" is defined to run on model "sonnet"/.test(advisory(r.stdout))
+      && /this dispatch overrides it with "opus"/.test(advisory(r.stdout)),
     JSON.stringify(r.stdout));
 }
 {
   const r = run(dispatch('Lyra'), RUNTIME); // model omitted entirely
-  check('missing model: flagged as silently-inherited, exit 0', r.status === 0 && /\(none -- silently inherits the caller's model\)/.test(r.stdout), JSON.stringify(r.stdout));
+  check('missing model: advisory mode is silent, exit 0', r.status === 0 && (r.stdout || '').trim() === '', JSON.stringify(r.stdout));
+}
+{
+  const r = run(dispatch('Lyra'), RUNTIME, { AIGENT_MODEL_GUARD: 'enforce' });
+  check('enforce mode: missing model is denied with decision:block + exit 2',
+    r.status === 2 && /"decision":"block"/.test(r.stdout) && /omits model/.test(r.stdout),
+    `status=${r.status} stdout=${JSON.stringify(r.stdout)}`);
 }
 {
   const r = run(dispatch('Lyra', 'opus'), RUNTIME, { AIGENT_MODEL_GUARD: 'enforce' });
   check('enforce mode: wrong model becomes decision:block + exit 2', r.status === 2 && /"decision":"block"/.test(r.stdout), `status=${r.status} stdout=${JSON.stringify(r.stdout)}`);
+}
+// An enforce denial must only ask for something the guard then allows: following its
+// instruction (the model it names) must pass, for a wrong model and for an omitted one.
+const DECLARED = '[MODEL-TIER] agent "Lyra" is defined to run on model "sonnet" ("Lyra.md"); ';
+const DENIALS = {
+  'wrong model': `${DECLARED}this dispatch overrides it with "opus". Pass model "sonnet" on this Agent call.`,
+  'missing model': `${DECLARED}this dispatch omits model, and enforce mode requires it. Add model "sonnet" to this Agent call before dispatching "Lyra".`,
+};
+for (const [label, model] of [['wrong model', 'opus'], ['missing model', undefined]]) {
+  const denied = run(dispatch('Lyra', model), RUNTIME, { AIGENT_MODEL_GUARD: 'enforce' });
+  let reason = '';
+  try { reason = JSON.parse(denied.stdout).reason || ''; } catch { /* checked below */ }
+  const named = /(?:Pass|Add) model "([^"]+)"/.exec(reason);
+  check(`enforce mode, ${label}: the whole denial names one model to pass and nothing else, on stdout and stderr`,
+    denied.status === 2 && reason === DENIALS[label] && denied.stderr === `${DENIALS[label]}\n`,
+    `reason=${JSON.stringify(reason)} stderr=${JSON.stringify(denied.stderr)}`);
+  const followed = run(dispatch('Lyra', named ? named[1] : 'none'), RUNTIME, { AIGENT_MODEL_GUARD: 'enforce' });
+  check(`enforce mode, ${label}: doing what the denial says passes`,
+    followed.status === 0 && (followed.stdout || '').trim() === '', `status=${followed.status} stdout=${JSON.stringify(followed.stdout)}`);
 }
 {
   const r = run(dispatch('Lyra', 'sonnet'), RUNTIME, { AIGENT_MODEL_GUARD: 'enforce' });
@@ -102,7 +137,7 @@ writeFileSync(path.join(SOURCE, 'vault', 'agents', 'Newton.md'), agentDoc('Newto
 {
   const r = run(dispatch('Newton', 'opus'), SOURCE);
   check('vault/agents/ fallback resolves when .claude/agents/ is absent',
-    r.status === 0 && /agent "Newton" is defined to run on model "haiku"/.test(r.stdout),
+    r.status === 0 && /agent "Newton" is defined to run on model "haiku"/.test(advisory(r.stdout)),
     JSON.stringify(r.stdout));
 }
 

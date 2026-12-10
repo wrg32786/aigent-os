@@ -24,8 +24,8 @@ A markdown report with four sections:
 ```
 | Skill | Last used | Total invocations (90d) | Description |
 |---|---|---|---|
-| /open | today | 47 | Start session, load vault context |
-| /close | today | 47 | End session, commit memory |
+| /resume | today | 47 | Start session, load the newest capsule |
+| /context-capsule | today | 47 | Write the capsule, then stop |
 | /skill-recall | 5 days ago | 12 | Find the skill that fits a task |
 | /skill-name | 23 days ago | 3 | Example skill entry |
 | /old-experiment | 89 days ago | 1 | DEAD — flagged for retirement |

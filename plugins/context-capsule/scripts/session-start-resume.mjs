@@ -61,7 +61,10 @@ try {
       lines.push(`[context-capsule] No capsule found in ${inert(dir, 200)}. Start from the live repo state; /capsule writes one before the next /clear.`);
     }
   }
-  const text = lines.join('\n').slice(0, INJECTION_BUDGET);
+  const joined = lines.join('\n');
+  // The cut can land on this hook's own closing lines, which no capsule file holds.
+  const cut = '\n[TRUNCATED: the end of this block was cut to fit its size budget]';
+  const text = joined.length > INJECTION_BUDGET ? joined.slice(0, INJECTION_BUDGET - cut.length) + cut : joined;
   process.stdout.write(`${JSON.stringify({ hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: text } })}\n`);
 } catch (e) {
   try { process.stderr.write(`context-capsule session-start-resume: ${e?.message || e}\n`); } catch { /* nothing more to do */ }
