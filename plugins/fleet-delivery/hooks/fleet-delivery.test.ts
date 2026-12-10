@@ -45,6 +45,9 @@ type World = {
   // A race during a pointer's asynchronous hold checks.
   beforeFileRead?: (path: string) => Promise<void>
   beforeStateSet?: (key: string) => Promise<void>
+  // The host's ui.log hook throws on the stall line (0.4.5), after recording the attempt; the
+  // plugin's $.ui.log call does not throw (the kit cannot make it).
+  stallLogThrows?: boolean
   beforeLogWrite?: () => Promise<void>
   beforeLogRename?: () => Promise<void>
   afterLogRename?: () => Promise<void>
@@ -341,8 +344,18 @@ function seat(on: On, world: World = {}) {
     log.push(`status ${e.text ?? '(cleared)'}`)
     return { value: undefined }
   })
+  const takeLog = (text: string) => {
+    log.push(`log ${text}`)
+    if (world.stallLogThrows && text.startsWith('fleet-delivery: tick in flight')) throw new Error('log refused')
+  }
   on('ui.log', ($, e) => {
-    log.push(`log ${e.text}`)
+    try {
+      takeLog(e.text)
+    } catch (error) {
+      // A refusal is counted where its exception is seen, then rethrown to the host.
+      refused.count++
+      throw error
+    }
     return { value: undefined }
   })
   on('turn.complete', () => ({ text: '' }))
@@ -385,10 +398,12 @@ function seat(on: On, world: World = {}) {
     const all = (held.value ?? {}) as Record<string, Entries>
     slots.set('ledger', { value: { ...all, alpha: { ...(all.alpha ?? {}), [id]: entry } }, version: held.version + 1 })
   }
+  // Stall lines the ui.log hook refused (stallLogThrows).
+  const refused = { count: 0 }
   const beforeRead = (run: () => void) => {
     world.beforeRead = run
   }
-  return { wipe, pidChecks, onLogRead, setHeld, writes, dirs, sweeps, beforeMove, beforeRead, files, inboxAtSubmit, claimedAtSubmit, processedAtSubmit, runs, moves, logAtMove, store, storeCalls, storeUp, reload, failNext, held, log, box, clock, ledger, lastStatus }
+  return { refused, wipe, pidChecks, onLogRead, setHeld, writes, dirs, sweeps, beforeMove, beforeRead, files, inboxAtSubmit, claimedAtSubmit, processedAtSubmit, runs, moves, logAtMove, store, storeCalls, storeUp, reload, failNext, held, log, box, clock, ledger, lastStatus }
 }
 
 const submits = (log: string[]) => log.filter(line => line.startsWith('submit '))
@@ -423,6 +438,120 @@ test('the timer delivers waiting mail when the first tick never gets its clock r
   expect(w.files.has(`${PROCESSED}/a.json`)).toBe(true)
   expect(w.ledger().filter(line => line.status === 'tick-abandoned').map(line => line.detail))
     .toEqual(['tick abandoned after 330000 ms'])
+})
+
+// The stall line (0.4.5). A 30-minute submit window keeps a held submit in
+// flight past 30 fires without the timer abandoning it. Its minutes come from
+// Date.now(), which a test cannot move, so only their form is checked; for the
+// same reason no test moves the clock back to see them held at zero.
+const LONG_WINDOW = { options: { ...CONFIGURED.options, submitTimeoutMinutes: 30 } }
+const STALL = /^log fleet-delivery: tick in flight for (\d+) fires \(\d+ min\), last checkpoint ([a-z-]+)$/
+// Every line with the stall prefix must be well formed: a malformed one fails the test.
+const stalls = (log: string[]) => log.filter(line => line.startsWith('log fleet-delivery: tick in flight')).map(line => {
+  expect(line).toMatch(STALL)
+  return STALL.exec(line)!.slice(1).join(' ')
+})
+const fires = async (w: ReturnType<typeof world>, count: number) => {
+  for (let i = 0; i < count; i++) {
+    await w.clock.advance(30_000)
+    await w.clock.settle()
+  }
+}
+
+test('stall line: a tick held in flight is logged at fires 10 and 20, not 11 to 19 nor 30, with its last checkpoint', LONG_WINDOW, async ($, on) => {
+  const w = world(on, $, { files: READY, submit: new Promise<PromptSubmitResult>(() => {}) })
+  await w.turn()
+  expect(submits(w.log)).toHaveLength(1)
+  await fires(w, 9)
+  expect(stalls(w.log)).toEqual([])
+  await fires(w, 1)
+  expect(stalls(w.log)).toEqual(['10 submit'])
+  await fires(w, 9)
+  expect(stalls(w.log)).toEqual(['10 submit'])
+  await fires(w, 1)
+  expect(stalls(w.log)).toEqual(['10 submit', '20 submit'])
+  await fires(w, 10)
+  expect(stalls(w.log)).toEqual(['10 submit', '20 submit'])
+})
+
+test('stall line: a delivery started by an idle timer fire is logged at its 10th, 20th and 40th blocked fire', LONG_WINDOW, async ($, on) => {
+  const { [`${INBOX}/a.json`]: _, ...files } = READY
+  const w = world(on, $, { files, submit: new Promise<PromptSubmitResult>(() => {}) })
+  await w.turn()
+  // Mail arrives between fires: the next fire finds no tick in flight and starts the held one.
+  w.files.set(`${INBOX}/a.json`, ENVELOPE)
+  await fires(w, 1)
+  expect(submits(w.log)).toHaveLength(1)
+  // The starting fire is not a blocked fire.
+  await fires(w, 9)
+  expect(stalls(w.log)).toEqual([])
+  await fires(w, 1)
+  expect(stalls(w.log)).toEqual(['10 submit'])
+  await fires(w, 29)
+  expect(stalls(w.log)).toEqual(['10 submit', '20 submit'])
+  await fires(w, 1)
+  expect(stalls(w.log)).toEqual(['10 submit', '20 submit', '40 submit'])
+})
+
+test('stall line: ticks that complete log nothing', CONFIGURED, async ($, on) => {
+  const { [`${INBOX}/a.json`]: _, ...files } = READY
+  const w = world(on, $, { files })
+  await w.turn()
+  // A message every five fires: the timer's own ticks deliver all five, each completing.
+  for (let i = 0; i < 5; i++) {
+    w.files.set(`${INBOX}/m${i}.json`, envelope('beta', `message ${i}`))
+    await fires(w, 5)
+  }
+  expect(submits(w.log)).toHaveLength(5)
+  for (let i = 0; i < 5; i++) expect(w.files.has(`${PROCESSED}/m${i}.json`)).toBe(true)
+  expect(stalls(w.log)).toEqual([])
+})
+
+test('stall line: a tick retired at its deadline and replaced at once starts a new count', CONFIGURED, async ($, on) => {
+  const w = world(on, $, { files: READY })
+  // Every prompt-box read never answers: each flight holds there until the
+  // timer retires it at its five-minute bound and starts the next at once.
+  const hold = (): Promise<void> => {
+    w.beforeRead(hold)
+    return new Promise<void>(() => {})
+  }
+  w.beforeRead(hold)
+  await w.turn()
+  await fires(w, 21)
+  expect(statuses(w.ledger())).toContain('tick-abandoned')
+  expect(stalls(w.log)).toEqual(['10 prompt-read', '10 prompt-read'])
+})
+
+// A busy composer and a rejected submit: each tick passes the record
+// checkpoint, then its deferral write stalls, so the line names record.
+// IMPORTED (below) spares the first log write for the store-import marker.
+for (const path of ['composer-busy', 'submit-rejected'] as const) test(`stall line: a tick stuck recording deferred:${path} names record as its last checkpoint`, CONFIGURED, async ($, on) => {
+  const files = { ...READY, [LOG]: `${SEED}${IMPORTED}` }
+  const opts: World = path === 'composer-busy' ? { files, draft: 'typing' } : { files, submit: 'reject' }
+  // The deferral's log write never answers: the claim line comes first when a submit was sent.
+  let writes = 0
+  const stuck = path === 'composer-busy' ? 0 : 1
+  opts.beforeLogWrite = () => (writes++ === stuck ? new Promise<void>(() => {}) : Promise.resolve())
+  const w = world(on, $, opts)
+  await w.turn()
+  await fires(w, 10)
+  expect(stalls(w.log)).toEqual(['10 record'])
+})
+
+test('stall line: a refused log reaches neither the tick nor the timer', LONG_WINDOW, async ($, on) => {
+  let enter!: (value: PromptSubmitResult) => void
+  const late = new Promise<PromptSubmitResult>(done => { enter = done })
+  const w = world(on, $, { files: READY, submit: late, stallLogThrows: true })
+  await w.turn()
+  await fires(w, 20)
+  // The host's log hook throws; the kit cannot make the plugin's own $.ui.log
+  // throw. Both lines were tried and refused: the timer went on after the first.
+  expect(stalls(w.log)).toEqual(['10 submit', '20 submit'])
+  expect(w.refused.count).toBe(2)
+  enter({ text: 'entered' })
+  await w.clock.settle()
+  expect(statuses(w.ledger())).toEqual(['submitting', 'submitted'])
+  expect(w.files.has(`${PROCESSED}/a.json`)).toBe(true)
 })
 
 for (const stalled of [CYCLE, LOG]) test(`a late ${stalled === LOG ? 'ledger' : 'hold'} read cannot submit or write after the replacement delivered a lifecycle leg`, CONFIGURED, async ($, on) => {
