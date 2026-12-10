@@ -1861,7 +1861,8 @@ function noteStall($: $, flight: Deadline | undefined): void {
   }
   const n = ++stallFires / 10
   if (!Number.isInteger(n) || (n & (n - 1)) !== 0) return
-  const minutes = Math.round((Date.now() - stallSince) / 60_000)
+  // A wall clock moved back reads as no time passed.
+  const minutes = Math.max(0, Math.round((Date.now() - stallSince) / 60_000))
   try { $.ui.log(`fleet-delivery: tick in flight for ${stallFires} fires (${minutes} min), at stage ${flight.stage ?? 'pid'}`) } catch {}
 }
 
