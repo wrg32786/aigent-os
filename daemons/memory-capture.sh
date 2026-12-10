@@ -123,6 +123,34 @@ if EXCLUDED.search(prompt):
 # The prompt includes tool output, agent responses, code blocks, JSON, XML.
 # These are NOT the operator's words. Strip them before matching to avoid false positives.
 import html
+# Pasted text sits between <pasted_content id="X"> and </pasted_content id="X"> lines.
+# Strip from each opening tag to the close with the same id, so a closing tag inside
+# the paste cannot end the strip early; no such close, the last close; none, the rest.
+PASTE_OPEN = re.compile(r'<pasted_content\b[^>\n]*?\bid="([^"\n]*)"[^>\n]*>')
+def strip_pastes(text):
+    kept, pos = [], 0
+    while True:
+        m = PASTE_OPEN.search(text, pos)
+        if not m:
+            kept.append(text[pos:])
+            return "".join(kept)
+        kept.append(text[pos:m.start()])
+        close = f'</pasted_content id="{m.group(1)}">'
+        end = text.find(close, m.end())
+        if end >= 0:
+            pos = end + len(close)
+            continue
+        last = text.rfind("</pasted_content", m.end())
+        gt = text.find(">", last) if last >= 0 else -1
+        if gt < 0:
+            return "".join(kept)
+        pos = gt + 1
+prompt = strip_pastes(prompt)
+# The unanchored patterns below take time that grows with the square of the length,
+# so cap what reaches them: memory phrases are short and a stem is bounded to 200.
+# shortcut: text past the cap is never matched; raise it if long typed prompts carry rules.
+PROMPT_CAP = 2000
+prompt = prompt[:PROMPT_CAP]
 prompt = html.unescape(prompt)
 # Remove XML/HTML tags and their content (tool results, system reminders)
 prompt = re.sub(r"<[^>]+>.*?</[^>]+>", "", prompt, flags=re.DOTALL)
