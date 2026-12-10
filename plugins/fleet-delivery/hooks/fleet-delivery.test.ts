@@ -344,11 +344,17 @@ function seat(on: On, world: World = {}) {
     log.push(`status ${e.text ?? '(cleared)'}`)
     return { value: undefined }
   })
+  const takeLog = (text: string) => {
+    log.push(`log ${text}`)
+    if (world.stallLogThrows && text.startsWith('fleet-delivery: tick in flight')) throw new Error('log refused')
+  }
   on('ui.log', ($, e) => {
-    log.push(`log ${e.text}`)
-    if (world.stallLogThrows && e.text.startsWith('fleet-delivery: tick in flight')) {
+    try {
+      takeLog(e.text)
+    } catch (error) {
+      // A refusal is counted where its exception is seen, then rethrown to the host.
       refused.count++
-      throw new Error('log refused')
+      throw error
     }
     return { value: undefined }
   })
@@ -488,10 +494,16 @@ test('stall line: a delivery started by an idle timer fire is logged at its 10th
 })
 
 test('stall line: ticks that complete log nothing', CONFIGURED, async ($, on) => {
-  const w = world(on, $, { files: READY })
+  const { [`${INBOX}/a.json`]: _, ...files } = READY
+  const w = world(on, $, { files })
   await w.turn()
-  await fires(w, 25)
-  expect(submits(w.log)).toHaveLength(1)
+  // A message every five fires: the timer's own ticks deliver all five, each completing.
+  for (let i = 0; i < 5; i++) {
+    w.files.set(`${INBOX}/m${i}.json`, envelope('beta', `message ${i}`))
+    await fires(w, 5)
+  }
+  expect(submits(w.log)).toHaveLength(5)
+  for (let i = 0; i < 5; i++) expect(w.files.has(`${PROCESSED}/m${i}.json`)).toBe(true)
   expect(stalls(w.log)).toEqual([])
 })
 
@@ -510,9 +522,9 @@ test('stall line: a tick retired at its deadline and replaced at once starts a n
   expect(stalls(w.log)).toEqual(['10 prompt-read', '10 prompt-read'])
 })
 
-// A tick stuck while it records a deferral names that step, not the one
-// before it: a busy composer, and a rejected submit. IMPORTED (below) spares
-// the first log write for the store-import marker.
+// A busy composer and a rejected submit: each tick passes the record
+// checkpoint, then its deferral write stalls, so the line names record.
+// IMPORTED (below) spares the first log write for the store-import marker.
 for (const path of ['composer-busy', 'submit-rejected'] as const) test(`stall line: a tick stuck recording deferred:${path} names record as its last checkpoint`, CONFIGURED, async ($, on) => {
   const files = { ...READY, [LOG]: `${SEED}${IMPORTED}` }
   const opts: World = path === 'composer-busy' ? { files, draft: 'typing' } : { files, submit: 'reject' }
