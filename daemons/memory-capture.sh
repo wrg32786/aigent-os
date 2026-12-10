@@ -38,6 +38,16 @@ import json, os, re, sys
 from datetime import datetime, timezone, timedelta
 
 prompt = os.environ.get("INPUT", "")
+# prompt-context.sh passes on the whole UserPromptSubmit JSON event; match only the typed
+# prompt, or the JSON strip below removes the event and nothing is ever staged.
+# A direct caller's plain text is used as is.
+try:
+    event = json.loads(prompt)
+    if (isinstance(event, dict) and event.get("hook_event_name") == "UserPromptSubmit"
+            and isinstance(event.get("prompt"), str)):
+        prompt = event["prompt"]
+except (ValueError, RecursionError):
+    pass
 candidates_path = os.environ.get("CANDIDATES", "")
 err_log = os.environ.get("DAEMON_ERR_LOG", "")
 tier2_obs_log = os.environ.get("TIER2_OBS_LOG", "")
