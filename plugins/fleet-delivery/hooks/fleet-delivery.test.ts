@@ -430,10 +430,15 @@ test('the timer delivers waiting mail when the first tick never gets its clock r
 
 // The stall line (0.4.5). A 30-minute submit window keeps a held submit in
 // flight past 30 fires without the timer abandoning it. Its minutes come from
-// Date.now(), which a test cannot move, so only their form is checked.
+// Date.now(), which a test cannot move, so only their form is checked; for the
+// same reason no test moves the clock back to see them held at zero.
 const LONG_WINDOW = { options: { ...CONFIGURED.options, submitTimeoutMinutes: 30 } }
 const STALL = /^log fleet-delivery: tick in flight for (\d+) fires \(\d+ min\), at stage ([a-z-]+)$/
-const stalls = (log: string[]) => log.filter(line => STALL.test(line)).map(line => STALL.exec(line)!.slice(1).join(' '))
+// Every line with the stall prefix must be well formed: a malformed one fails the test.
+const stalls = (log: string[]) => log.filter(line => line.startsWith('log fleet-delivery: tick in flight')).map(line => {
+  expect(line).toMatch(STALL)
+  return STALL.exec(line)!.slice(1).join(' ')
+})
 const fires = async (w: ReturnType<typeof world>, count: number) => {
   for (let i = 0; i < count; i++) {
     await w.clock.advance(30_000)
@@ -465,19 +470,19 @@ test('stall line: ticks that complete log nothing', CONFIGURED, async ($, on) =>
   expect(stalls(w.log)).toEqual([])
 })
 
-test('stall line: a second flight after the first starts its own count', LONG_WINDOW, async ($, on) => {
-  let enter!: (value: PromptSubmitResult) => void
-  const first = new Promise<PromptSubmitResult>(done => { enter = done })
-  const w = world(on, $, { files: READY, queue: [first], submit: new Promise<PromptSubmitResult>(() => {}) })
+test('stall line: a tick retired at its deadline and replaced at once starts a new count', CONFIGURED, async ($, on) => {
+  const w = world(on, $, { files: READY })
+  // Every prompt-box read never answers: each flight holds there until the
+  // timer retires it at its five-minute bound and starts the next at once.
+  const hold = (): Promise<void> => {
+    w.beforeRead(hold)
+    return new Promise<void>(() => {})
+  }
+  w.beforeRead(hold)
   await w.turn()
-  await fires(w, 15)
-  expect(stalls(w.log)).toEqual(['10 submit'])
-  // The first submit answers, and the next message's submit never does.
-  w.files.set(`${INBOX}/b.json`, envelope('beta', 'second'))
-  enter({ text: 'entered' })
-  await fires(w, 12)
-  expect(submits(w.log)).toHaveLength(2)
-  expect(stalls(w.log)).toEqual(['10 submit', '10 submit'])
+  await fires(w, 21)
+  expect(statuses(w.ledger())).toContain('tick-abandoned')
+  expect(stalls(w.log)).toEqual(['10 prompt-read', '10 prompt-read'])
 })
 
 // A tick stuck while it records a deferral names that step, not the one
@@ -496,13 +501,14 @@ for (const path of ['composer-busy', 'submit-rejected'] as const) test(`stall li
   expect(stalls(w.log)).toEqual(['10 record'])
 })
 
-test('stall line: a $.ui.log that throws reaches neither the tick nor the timer', LONG_WINDOW, async ($, on) => {
+test('stall line: a refused log reaches neither the tick nor the timer', LONG_WINDOW, async ($, on) => {
   let enter!: (value: PromptSubmitResult) => void
   const late = new Promise<PromptSubmitResult>(done => { enter = done })
   const w = world(on, $, { files: READY, submit: late, stallLogThrows: true })
   await w.turn()
   await fires(w, 20)
-  // Both lines were tried: the timer went on after the first throw.
+  // The host's log hook throws; the kit cannot make the plugin's own $.ui.log
+  // throw. Both lines were tried: the timer went on after the first refusal.
   expect(stalls(w.log)).toEqual(['10 submit', '20 submit'])
   enter({ text: 'entered' })
   await w.clock.settle()
