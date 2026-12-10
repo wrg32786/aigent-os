@@ -163,6 +163,33 @@ test('(b) SessionStart clear: small pointer to the newest valid capsule, capsule
   } finally { sb.done(); }
 });
 
+test('(b) SessionStart: a block cut to its budget says so truthfully, inside the budget', () => {
+  const sb = sandbox();
+  try {
+    // Quote-heavy values grow when quoted, so the block passes its budget and the cut lands on
+    // the hook's own closing lines, which no capsule file contains.
+    const long = '"a"'.repeat(150);
+    put(sb, 'a.md', cap({ id: 'cap-long', objective: long, waiting: long, next: long }));
+    const r = run('session-start-resume.mjs', sb, { source: 'clear', cwd: sb.proj });
+    assert.equal(r.status, 0);
+    const text = injection(r.stdout);
+    assert.ok(text.length <= lib.INJECTION_BUDGET, `injection ${text.length} chars`);
+    assert.ok(text.endsWith('\n[TRUNCATED: the end of this block was cut to fit its size budget]'), text.slice(-160));
+  } finally { sb.done(); }
+});
+
+test('(b) SessionStart: a block within its budget carries no truncation marker', () => {
+  const sb = sandbox();
+  try {
+    put(sb, 'a.md', cap({ id: 'cap-short' }));
+    const r = run('session-start-resume.mjs', sb, { source: 'clear', cwd: sb.proj });
+    assert.equal(r.status, 0);
+    const text = injection(r.stdout);
+    assert.ok(text.includes('cap-short'), text);
+    assert.doesNotMatch(text, /\[TRUNCATED/);
+  } finally { sb.done(); }
+});
+
 test('(b) SessionStart compact: pointer injected, capsule stays active; other sources are silent', () => {
   const sb = sandbox();
   try {

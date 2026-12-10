@@ -132,7 +132,7 @@ export function nudgeFor({ payload, env = process.env, fsImpl = fs, now = () => 
   if (!atStop && (!Number.isFinite(since) || now() - since < NUDGE_AFTER_MS)) return null;
   // Build the text BEFORE anything is recorded, so nothing slow sits between the record and the print.
   const pct = pressurePct(sessionId, env, fsImpl);
-  const where = `This session is ${pct === null ? 'past' : `at ${pct}% of`} its context refresh threshold`;
+  const where = `This session is ${pct === null ? '' : `at ${pct}% of its context window, `}past its context refresh threshold`;
   const text = atStop
     ? `[aigent auto-refresh] ${where}, and the runner cannot type the capsule request into the prompt box. `
       + `Before you stop: run the ${CAPSULE_SKILL} skill now (it writes the capsule and ends with its `

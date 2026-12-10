@@ -206,11 +206,11 @@ try {
     } catch (e) {
       logErr(root, `newest capsule unreadable: ${e?.message || e}`);
       out.push('');
-      out.push(`⚠ Newest capsule became unreadable (logged). Orient from the latest session log; run /open for full orientation.`);
+      out.push(`⚠ Newest capsule became unreadable (logged). Orient from the latest session log; run /resume for full orientation.`);
     }
   } else {
     out.push('');
-    out.push(`No valid active capsule. Run /open to orient.`);
+    out.push(`No valid active capsule. Run /resume to orient.`);
   }
 
   // Heat-ranked wikilinks (token-budgeted: names only).
@@ -236,7 +236,9 @@ try {
     }
   } catch { /* no session log yet — fine */ }
 
-  process.stdout.write(out.join('\n').slice(0, 8000) + '\n');
+  const rendered = out.join('\n');
+  const cut = '\n[TRUNCATED: the end of this block was cut to fit its size budget]';
+  process.stdout.write((rendered.length > 8000 ? rendered.slice(0, 8000 - cut.length) + cut : rendered) + '\n');
 } catch (e) {
   logErr(process.env.AIGENT_ROOT || process.env.CLAUDE_PROJECT_DIR || '', `outer: ${e?.stack || e}`);
   if (e && e.name === 'MemoryRootError') {

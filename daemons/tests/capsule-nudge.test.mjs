@@ -40,7 +40,7 @@ test('a cycle waiting past the bound gets ONE nudge, recorded for the transport'
   try {
     assert.equal(nudgeFor({ payload, env: f.env, now: () => T0 + NUDGE_AFTER_MS - 1 }), null, 'not before a minute of waiting');
     const text = nudgeFor({ payload, env: f.env, now: () => T0 + 5 * 60_000 });
-    assert.match(text, /at 86% of its context refresh threshold/);
+    assert.match(text, /at 86% of its context window, past its context refresh threshold/);
     assert.match(text, /run the context-capsule skill now/);
     assert.match(text, /end your turn/);
     const marker = JSON.parse(fs.readFileSync(path.join(f.runtime, NUDGE_FILE), 'utf8'));
@@ -249,7 +249,7 @@ test('Stop: a cycle in pressure is asked at once, before the PostToolUse minute'
   try {
     const text = nudgeFor({ payload: stopPayload, env: f.env, now: () => T0 + 5000 });
     assert.match(text, /Before you stop: run the context-capsule skill now/);
-    assert.match(text, /at 86% of its context refresh threshold/);
+    assert.match(text, /at 86% of its context window, past its context refresh threshold/);
     assert.match(text, /put it in the capsule's waiting_on/, 'F4: an open question survives the clear');
     assert.equal(JSON.parse(fs.readFileSync(path.join(f.runtime, NUDGE_FILE), 'utf8')).cycle_id, 'cyc-157');
     assert.equal(nudgeFor({ payload: stopPayload, env: f.env, now: () => T0 + 6000 }), null, 'once per cycle');

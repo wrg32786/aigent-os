@@ -243,7 +243,11 @@ try {
   // writeSync (not stdout.write): the ToC is the compactor's re-grounding
   // pointer; an async write truncated by the imminent process.exit (the same
   // Windows pitfall the strict-mode block path avoids) would silently drop it.
-  try { writeSync(1, out.join('\n').slice(0, 6000) + '\n'); } catch { /* nothing more to do at exit */ }
+  const toc = out.join('\n');
+  const cut = '\n[TRUNCATED: the end of this block was cut to fit its size budget]';
+  try {
+    writeSync(1, (toc.length > 6000 ? toc.slice(0, 6000 - cut.length) + cut : toc) + '\n');
+  } catch { /* nothing more to do at exit */ }
 } catch (e) {
   logErr(process.env.AIGENT_ROOT || process.env.CLAUDE_PROJECT_DIR || '', 'precompact-flush', `outer: ${e?.stack || e}`);
 }

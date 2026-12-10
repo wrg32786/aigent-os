@@ -102,6 +102,5 @@ Consolidate first, then write:
   ${budget.consolidate}
 
 Consolidating means moving content out, not compressing it in place. Nothing needs to be deleted; it needs to stop being injected.
-
-(To disable this gate: set AIGENT_MEMORY_BUDGET=off)`;
+`;
 }
