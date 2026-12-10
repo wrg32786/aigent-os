@@ -118,7 +118,10 @@ if git -C "$DIR" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
 fi
 
 (
-  cd "$DIR" && "$CODEX_BIN" exec --sandbox "$SANDBOX" --skip-git-repo-check "$UNSAFE_RAW_OPERATOR_TASK"
+  # codex exec reads a piped stdin as extra context and waits for its end even with a
+  # prompt argument; a caller whose stdin never closes (a hook, a background job) would
+  # hang it. The task is the argument, so give it an empty stdin.
+  cd "$DIR" && "$CODEX_BIN" exec --sandbox "$SANDBOX" --skip-git-repo-check "$UNSAFE_RAW_OPERATOR_TASK" </dev/null
 ) >>"$OUTPUT_LOG" 2>&1
 CODEX_STATUS=$?
 
