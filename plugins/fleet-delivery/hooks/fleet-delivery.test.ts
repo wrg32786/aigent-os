@@ -462,6 +462,25 @@ test('stall line: a tick held in flight is logged at fires 10 and 20, not 11 to 
   expect(stalls(w.log)).toEqual(['10 submit', '20 submit'])
 })
 
+test('stall line: a delivery started by an idle timer fire is logged at its 10th, 20th and 40th blocked fire', LONG_WINDOW, async ($, on) => {
+  const { [`${INBOX}/a.json`]: _, ...files } = READY
+  const w = world(on, $, { files, submit: new Promise<PromptSubmitResult>(() => {}) })
+  await w.turn()
+  // Mail arrives between fires: the next fire finds no tick in flight and starts the held one.
+  w.files.set(`${INBOX}/a.json`, ENVELOPE)
+  await fires(w, 1)
+  expect(submits(w.log)).toHaveLength(1)
+  // The starting fire is not a blocked fire.
+  await fires(w, 9)
+  expect(stalls(w.log)).toEqual([])
+  await fires(w, 1)
+  expect(stalls(w.log)).toEqual(['10 submit'])
+  await fires(w, 29)
+  expect(stalls(w.log)).toEqual(['10 submit', '20 submit'])
+  await fires(w, 1)
+  expect(stalls(w.log)).toEqual(['10 submit', '20 submit', '40 submit'])
+})
+
 test('stall line: ticks that complete log nothing', CONFIGURED, async ($, on) => {
   const w = world(on, $, { files: READY })
   await w.turn()
