@@ -90,7 +90,7 @@ try {
 
   const declared = `[MODEL-TIER] agent ${inert(def.name, 120)} is defined to run on model ${inert(def.model, 80)} `
     + `(${inert(def.file, 160)}); `;
-  // In enforce mode an omitted model is denied too, so the only instruction offered is the one that passes.
+  // In enforce mode an omitted model is denied too, so the only instruction offered is to pass the declared model.
   const reason = requestedModel
     ? `${declared}this dispatch overrides it with ${inert(requestedModel, 80)}. `
       + (enforce

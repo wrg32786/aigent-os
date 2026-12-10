@@ -169,12 +169,15 @@ test('(b) SessionStart: a block cut to its budget says so truthfully, inside the
     // Quote-heavy values grow when quoted, so the block passes its budget and the cut lands on
     // the hook's own closing lines, which no capsule file contains.
     const long = '"a"'.repeat(150);
-    put(sb, 'a.md', cap({ id: 'cap-long', objective: long, waiting: long, next: long }));
+    const file = put(sb, 'a.md', cap({ id: 'cap-long', objective: long, waiting: long, next: long }));
     const r = run('session-start-resume.mjs', sb, { source: 'clear', cwd: sb.proj });
     assert.equal(r.status, 0);
     const text = injection(r.stdout);
     assert.ok(text.length <= lib.INJECTION_BUDGET, `injection ${text.length} chars`);
     assert.ok(text.endsWith('\n[TRUNCATED: the end of this block was cut to fit its size budget]'), text.slice(-160));
+    // The cut keeps the start of the block: the capsule pointer survives.
+    assert.ok(text.startsWith('[context-capsule] Resuming after clear. Newest valid capsule'), text.slice(0, 160));
+    assert.ok(text.includes('"cap-long"') && text.includes(`\npath: ${JSON.stringify(file)}\n`), text.slice(0, 400));
   } finally { sb.done(); }
 });
 

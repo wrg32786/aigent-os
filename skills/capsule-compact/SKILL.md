@@ -26,7 +26,7 @@ The script:
 ## When to run
 
 - The retired /close Step 0.5 PART E (v0.4.5) reported the capsule chain length when the threshold was hit
-- Manually before a session-heavy week to keep `/resume` fast
+- Manually before a session-heavy week
 - After narrative-reconstruction archeology when the chain has grown unwieldy
 
 ## Defaults

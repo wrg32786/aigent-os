@@ -53,7 +53,6 @@
 // older than LIVE_MS (automation off, the runner no longer ticks it). One nudge per cycle is
 // claimed with an exclusive create, so parallel hooks print it once.
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 
@@ -96,13 +95,6 @@ function readJson(file, fsImpl) {
   try { return JSON.parse(fsImpl.readFileSync(file, 'utf8')); } catch { return null; }
 }
 
-function pressurePct(sessionId, env, fsImpl) {
-  const home = env.HOME || env.USERPROFILE || os.homedir();
-  const file = path.join(home, '.claude', 'ctx-refresh', `${sessionId}.json`);
-  const v = readJson(file, fsImpl)?.used_percentage;
-  return typeof v === 'number' && Number.isFinite(v) ? Math.round(v) : null;
-}
-
 /**
  * Decide and record one nudge. Returns the instruction text, or null. `payload.hook_event_name`
  * 'Stop' takes the Stop leg (see the header); anything else is the PostToolUse leg.
@@ -131,8 +123,9 @@ export function nudgeFor({ payload, env = process.env, fsImpl = fs, now = () => 
   // moment to wait for, so the Stop leg asks at once.
   if (!atStop && (!Number.isFinite(since) || now() - since < NUDGE_AFTER_MS)) return null;
   // Build the text BEFORE anything is recorded, so nothing slow sits between the record and the print.
-  const pct = pressurePct(sessionId, env, fsImpl);
-  const where = `This session is ${pct === null ? '' : `at ${pct}% of its context window, `}past its context refresh threshold`;
+  // Only the open cycle is known here: the cycle file does not record the reading it opened at, and a
+  // newer telemetry reading can sit below the threshold while the cycle is still live.
+  const where = 'A context refresh cycle is open for this session';
   const text = atStop
     ? `[aigent auto-refresh] ${where}, and the runner cannot type the capsule request into the prompt box. `
       + `Before you stop: run the ${CAPSULE_SKILL} skill now (it writes the capsule and ends with its `

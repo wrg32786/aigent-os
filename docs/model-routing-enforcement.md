@@ -20,7 +20,7 @@ A `PreToolUse` hook, matcher `Agent`. On every sub-agent dispatch it:
 
 ## Default posture: advisory, not blocking
 
-The default behavior adds the correction to the model's context and lets the dispatch proceed. This is a deliberate match to doctrine already in this repo (`vault/concepts/Suggestion Credibility.md`, `vault/concepts/Caddy.md`): a `PreToolUse` hook that blocks on every guess trains operators to ignore it the first time it fires wrong, destroying the signal channel. This is still real enforcement, not documentation-with-extra-steps; it fires per-dispatch against the actual agent and the actual model requested, live, every time, not a static rule read once at session start and never checked again.
+The default behavior adds the correction to the model's context and lets the dispatch proceed. This is a deliberate match to doctrine already in this repo (`vault/concepts/Suggestion Credibility.md`, `vault/concepts/Caddy.md`): a `PreToolUse` hook that blocks on every guess trains operators to ignore it the first time it fires wrong, destroying the signal channel. It runs on every `Agent` call, against the definition it finds by name in the one directory it reads and the model that call requests; it is not a static rule read once at session start.
 
 Operators who want a hard guarantee opt in:
 
@@ -32,7 +32,11 @@ With `enforce` set, an explicit, different model or an omitted one becomes `deci
 
 ## What this does not claim
 
-The guard reads only immediate `.md` files in one agent directory (`.claude/agents/`, else `vault/agents/`), so it does not resolve nested, managed or CLI definitions, which the host can prefer over a project definition of the same name. It cannot see `CLAUDE_CODE_SUBAGENT_MODEL` or `CLAUDE_CODE_SUBAGENT_MODEL_FORCE`. With `CLAUDE_CODE_SUBAGENT_MODEL_FORCE` set, Claude Code runs every sub-agent on `CLAUDE_CODE_SUBAGENT_MODEL` (or the main model) and ignores the definition's `model:` and any per-call model, so a dispatch the guard passes can still run on another tier.
+The guard reads only immediate `.md` files in one agent directory (`.claude/agents/`, else `vault/agents/`), so it does not resolve nested, managed or CLI definitions, which the host can prefer over a project definition of the same name. It cannot see `CLAUDE_CODE_SUBAGENT_MODEL` or `CLAUDE_CODE_SUBAGENT_MODEL_FORCE`. With `CLAUDE_CODE_SUBAGENT_MODEL_FORCE` set, Claude Code ignores the definition's `model:` and runs sub-agents on `CLAUDE_CODE_SUBAGENT_MODEL`, or on the main conversation's model when only the force variable is set (the built-in Explore sub-agent then keeps its listed model). A fork, and a skill that runs in a sub-agent with `model: inherit`, still run on their parent conversation's model. So a dispatch the guard passes can still run on another tier.
+
+Names, models and file names are printed as written, after the guard's own quoting and length limit, so a definition holding invisible direction-control characters is shown as written, and two such names can look alike.
+
+`enforce` mode and `CLAUDE_CODE_SUBAGENT_MODEL_FORCE` do not work together. While the force variable is on, Claude Code does not let Claude pass a `model` when it starts a sub-agent, so dispatches omit `model`. Enforce mode denies each one it can match to a definition in the one directory it reads, without descending into subfolders, that also declares a `model:`. Its denial asks for a model that cannot be passed. A matched definition with no `model:` passes silently, and so does any other dispatch, including one to a nested definition the host does resolve. Set one or the other, not both.
 
 This hook enforces routing for Agent-tool dispatches inside a single Claude Code session. It does not extend to Model B/C deployments from `docs/creating-agents.md` (separate Claude Code instances, scheduled/webhook agents); those have no `Agent` tool call for a hook to see. It also cannot rewrite `tool_input` itself: Claude Code's `PreToolUse` hooks can allow, block, or annotate a call, not silently mutate its parameters. "Enforcement" here means only that, with `enforce` set, an `Agent` call that names an aigent-OS agent must carry that agent's declared tier as its `model` argument. It does not mean the sub-agent runs on that tier, and a wrong dispatch is never repaired behind the scenes.
 

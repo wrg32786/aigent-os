@@ -20,7 +20,7 @@
 // Run: node daemons/tests/precompact-flush.test.mjs (exit 0 = PASS)
 
 import { spawnSync } from 'node:child_process';
-import { writeFileSync, mkdirSync, rmSync, readFileSync, copyFileSync } from 'node:fs';
+import { writeFileSync, mkdirSync, rmSync, readFileSync, copyFileSync, readdirSync, statSync } from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { fileURLToPath } from 'node:url';
@@ -72,6 +72,30 @@ writeFileSync(transcript, [
 {
   const r = run(JSON.stringify({ session_id: 'pc1', cwd: SANDBOX, transcript_path: transcript }));
   check('no-delta rerun: reads already-current', r.status === 0 && /already current/.test(r.stdout) && !/flush OK/.test(r.stdout));
+}
+
+// ── a ToC over its 6,000-character budget is cut with a marker ───────────────
+{
+  const capsules = path.join(MEM, 'capsules');
+  const file = readdirSync(capsules).filter((n) => n.endsWith('.md')).map((n) => path.join(capsules, n))
+    .sort((a, b) => statSync(b).mtimeMs - statSync(a).mtimeMs)[0];
+  const original = readFileSync(file, 'utf8');
+  // Every ToC field is bounded on its own; backslashes double when quoted, so bounded fields still add
+  // up past the budget: three long frontmatter values plus twelve long gate rows.
+  const heavy = JSON.stringify('\\'.repeat(520));
+  const gates = Array.from({ length: 12 }, (_, i) => `- gate ${i}: ${'\\'.repeat(90)}`).join('\n');
+  writeFileSync(file, original
+    .replace(/^objective: .*$/m, `objective: ${heavy}`)
+    .replace(/^next_valid_action: .*$/m, `next_valid_action: ${heavy}`)
+    .replace(/^waiting_on: .*$/m, `waiting_on: ${heavy}`)
+    .replace(/(## Pending-Gates[^\n]*\n(?:<!-- swe:gates -->\n)?)/, `$1${gates}\n`));
+  const r = run(JSON.stringify({ session_id: 'pc1', cwd: SANDBOX, transcript_path: transcript }));
+  const toc = (r.stdout || '').replace(/\n$/, '');
+  check('long ToC: cut inside its budget, ends with the marker, keeps its header',
+    r.status === 0 && toc.length <= 6000 && toc.endsWith('\n[TRUNCATED: the end of this block was cut to fit its size budget]')
+      && /^\[PRECOMPACT:capsule-toc\]/.test(toc) && /gate 0:/.test(toc),
+    `length=${toc.length} tail=${JSON.stringify(toc.slice(-120))}`);
+  writeFileSync(file, original);
 }
 
 // ── unobservable delta: WARN, never fail ─────────────────────────────────────

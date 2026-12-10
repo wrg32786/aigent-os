@@ -38,6 +38,7 @@ test('the model-routing doc names the environment overrides the guard cannot see
   assert.match(doc, /CLAUDE_CODE_SUBAGENT_MODEL\b/);
   assert.match(doc, /CLAUDE_CODE_SUBAGENT_MODEL_FORCE/);
   assert.match(doc, /nested, managed or CLI/);
+  assert.match(doc, /`enforce` mode and `CLAUDE_CODE_SUBAGENT_MODEL_FORCE` do not work together/);
 });
 
 test('the model-tier guard is described only as what it checks', () => {
@@ -49,6 +50,7 @@ test('the model-tier guard is described only as what it checks', () => {
     /cannot dispatch a named aigent-OS agent on the wrong tier/,
     /silent, in both modes/,
     /ACTUAL agent being invoked/,
+    /the actual agent and the actual model requested/,
   ];
   for (const rel of ['docs/model-routing-enforcement.md', 'README.md', 'CHANGELOG.md', 'daemons/model-tier-guard.mjs']) {
     for (const claim of claims) assert.doesNotMatch(read(rel), claim, `${rel} still claims ${claim}`);
@@ -58,4 +60,26 @@ test('the model-tier guard is described only as what it checks', () => {
 test('the active-state updater is not credited to /resume or /context-capsule', () => {
   assert.doesNotMatch(read('skills/status/SKILL.md'), /`\/resume` and `\/context-capsule`: compute state/);
   assert.doesNotMatch(read('daemons/consciousness-boot.sh'), /Called by \/(resume|open)/);
+});
+
+test('the hooks and skills that name a lifecycle verb say the current one', () => {
+  const endCheck = read('hooks/session-end-check.sh');
+  assert.match(endCheck, /run \/context-capsule to save the session state/);
+  assert.doesNotMatch(endCheck, /\/close/);
+  const reinject = read('daemons/sessionstart-reinject.mjs');
+  assert.match(reinject, /run \/resume for full orientation/);
+  assert.match(reinject, /No valid active capsule\. Run \/resume to orient\./);
+  assert.doesNotMatch(reinject, /\/open\b/);
+  const resume = read('daemons/resume-verb.mjs');
+  assert.match(resume, /This is the full orientation; there is no separate orientation verb\./);
+  assert.doesNotMatch(resume, /what \/open would do/);
+  const status = read('skills/status/SKILL.md');
+  assert.match(status, /The retired `\/open` and `\/close` skills ran the updater; `\/resume` and `\/context-capsule` do not, so `\/status` runs it/);
+  // Only the one required sentence may name a current verb with the updater. It is cut out of its line
+  // first, so anything else on that line, or on any other, that names a verb with the updater is a credit.
+  const required = 'The retired `/open` and `/close` skills ran the updater; `/resume` and `/context-capsule` do not, so `/status` runs it';
+  const credits = status.split('\n').map((line) => line.split(required).join(''))
+    .filter((line) => /\/(resume|context-capsule)\b/.test(line)
+      && /updater|update-active-state|compute state|refresh(es)? (the )?state/i.test(line));
+  assert.deepEqual(credits, [], 'a line credits a current verb with the updater');
 });
