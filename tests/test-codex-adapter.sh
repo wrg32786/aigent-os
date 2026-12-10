@@ -131,8 +131,13 @@ STDINREPO="$WORK/stdin-repo"
 mkdir -p "$STDINREPO"
 git -C "$STDINREPO" init -q
 set +e
-timeout 10 env AIGENT_CODEX_BIN="$FAKEBIN/stdin-codex" bash "$ADAPTER" "read nothing" --dir "$STDINREPO" < <(exec sleep 30 2>/dev/null) >/dev/null 2>&1
+# A FIFO this shell opens read-write itself: it never reaches EOF and needs no child process.
+# Fixed fd 7, not {fd}, so the case also parses on bash 3.2.
+mkfifo "$WORK/stdin.fifo"
+exec 7<>"$WORK/stdin.fifo"
+timeout 10 env AIGENT_CODEX_BIN="$FAKEBIN/stdin-codex" bash "$ADAPTER" "read nothing" --dir "$STDINREPO" <&7 >/dev/null 2>&1
 STATUS=$?
+exec 7>&-
 set -e
 [[ "$STATUS" -ne 124 ]] || fail "stdin: codex exec waited on a stdin that never closes"
 [[ "$STATUS" -eq 0 ]] || fail "stdin: expected exit 0, got $STATUS"
