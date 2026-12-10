@@ -531,7 +531,7 @@ function procedurePrompt(
   // core steps start. See preloadLines() above.
   for (const line of preloadLines(extension)) lines.push(line);
   lines.push('1. LOAD — done: the selected values are quoted under CAPSULE DATA below, newest by created_at; there is no pointer to resolve.');
-  lines.push('2. RE-GROUND against live memory — re-read the latest session log and active priorities, surface anything that changed since the capsule was written. This folds in what /open would do, in full.');
+  lines.push('2. RE-GROUND against live memory: re-read the latest session log and active priorities, surface anything that changed since the capsule was written. This is the full orientation; there is no separate orientation verb.');
   // A declared RE-GROUND block (v2 lifecycle extension), if any, runs inside
   // step 2, after the core re-ground line and before step 3. See
   // regroundLines() above.

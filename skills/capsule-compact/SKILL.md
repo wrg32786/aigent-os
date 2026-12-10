@@ -25,8 +25,8 @@ The script:
 
 ## When to run
 
-- /close Step 0.5 PART E (v0.4.5) reports the capsule chain length when the threshold is hit
-- Manually before a session-heavy week to keep /open Step 2.5 fast
+- The retired /close Step 0.5 PART E (v0.4.5) reported the capsule chain length when the threshold was hit
+- Manually before a session-heavy week to keep `/resume` fast
 - After narrative-reconstruction archeology when the chain has grown unwieldy
 
 ## Defaults
@@ -38,7 +38,7 @@ Override via `--threshold N` and `--summarize-count N` flags.
 
 ## What it does NOT do
 
-- Does not auto-compact at /close. Hints, you decide.
+- Does not auto-compact at `/context-capsule`. Hints, you decide.
 - Does not delete compacted capsules. Each gets `compacted_into:` marker.
 - Does not LLM-summarize. Concatenates structured fields (objective, open_threads still live, held decisions).
 - Does not walk forks. parent_capsule_id is strictly linear.

@@ -10,8 +10,9 @@
 // TIMEOUT BUDGET: the inner flush gets 6000ms. This is NOT slack — node
 // cold-start on Windows is ~1.6s idle and worse under AV/disk load, so a
 // too-tight inner timeout would spuriously classify a healthy-but-slow worker
-// as failed. 6000ms inner + fast ToC read fits inside the ≥10000ms OUTER hook
-// timeout (see .claude/settings.json.template and docs/zero-leak-flush.md).
+// as failed. 6000ms inner + fast ToC read fits inside the OUTER hook timeout,
+// which is in seconds: the template gives this hook 10 (its hooks use 5 to 10;
+// see .claude/settings.json.template and docs/zero-leak-flush.md).
 //
 // Concurrency: the flush runs the same worker as the Stop hook — the worker's
 // per-session lock serializes them; a lock loss just means the Stop side is

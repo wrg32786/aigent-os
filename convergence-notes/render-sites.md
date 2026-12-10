@@ -181,7 +181,7 @@ S9,269,364` | Candidate backlog or injection-guard exit code → fixed/numeric c
 | SH-D12 | `daemons/somatic/reflex-sweep.sh:5-10` | `HESTIA_SWEEP_LOG.md` presence/latest constrained date → fixed or numeric `/sweep-now` instruction. |
 | SH-D13 | `hooks/security-scan.sh:10-48` | PostToolUse response and tool name → known-pattern severity/count plus constrained tool token → model-facing untrusted-data warning; matched content is not echoed. |
 | SH-D14 | `hooks/suggest-compact.sh:5-17` | Session id-derived counter and threshold → numeric `/clear` efficiency suggestion. |
-| SH-D15 | `hooks/session-end-check.sh:1-5` | Session-end event → fixed `/close` reminder. |
+| SH-D15 | `hooks/session-end-check.sh:1-5` | Session-end event → fixed `/context-capsule` reminder. |
 | SH-D16 | `daemons/codex-adapter.sh:48-55,82-85,107-122` | Operator CLI task argument → reason-gated intentional raw multiline value → Codex `exec` prompt (also recorded in the private run log). |
 | SH-D17 | `install.sh:407-451` | Repository `CLAUDE.md` → reason-gated raw managed block → installed `CLAUDE.md` procedure. |
 | SH-D18 | `install.sh:452-473` | Existing operator-authored `CLAUDE.md` outside managed markers → reason-gated byte-preserving refresh → installed `CLAUDE.md`. |

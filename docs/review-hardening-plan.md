@@ -93,8 +93,8 @@ A useful demonstration should cover:
 1. Fresh installation.
 2. First-run setup.
 3. A real work artifact.
-4. `/close`.
+4. `/context-capsule`.
 5. A new session.
-6. `/open` recovering the exact thread.
+6. `/resume` recovering the exact thread.
 
 The product is strongest when the executable behavior carries the argument and the prose merely explains it.

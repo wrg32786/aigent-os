@@ -87,11 +87,11 @@ If the promoted artifact reflects a decision (not just an insight), also append 
 - 2026-04-27: {decision summary} → see [[promoted-artifact]]
 ```
 
-This will trigger the decision-aging loop ([[Cost of Confidence]] sister doctrine) and surface 30/60/90-day check-ins via `/open`.
+This will trigger the decision-aging loop ([[Cost of Confidence]] sister doctrine) and surface 30/60/90-day check-ins in `/body-check`.
 
 ## What this skill is NOT
 
-- **Not a transcript saver.** The daily note (`/close` artifact) handles that. `/promote` is for selective elevation.
+- **Not a transcript saver.** The daily note (written by the capture hooks) handles that. `/promote` is for selective elevation.
 - **Not a summarizer.** `/promote` extracts insights; it doesn't condense a long conversation. If the slice doesn't have a durable insight, don't promote — just let it stay in the transcript.
 - **Not automatic.** The principal decides what graduates. Auto-promotion would dilute the vault.
 
@@ -104,7 +104,7 @@ This will trigger the decision-aging loop ([[Cost of Confidence]] sister doctrin
 
 ## Connects to
 
-- `/close` — writes the daily note (transient outcome record)
+- `hooks/session-capture-summary.sh`: writes the session summary into the daily note (transient outcome record)
 - `/learn` — sister skill for tool/framework evaluations specifically
 - `/decision-log` (forthcoming) — sister skill for decisions specifically
 - [[Self-Improving CLAUDE.md]] — the broader pattern of converting conversation to durable rules

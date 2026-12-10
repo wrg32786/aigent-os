@@ -52,7 +52,7 @@ Compounding > cleverness. Always.
 
 The principal of a aigent-OS install plays two roles, and the editorial discipline of separating them is what prevents framework rot.
 
-**As first user**, you're focused on Friday-end-of-day clarity. You want `/open` and `/close` to work. You want the AI to surface what matters and not surface what doesn't. You want fewer questions, sharper outputs, no surprises.
+**As first user**, you're focused on Friday-end-of-day clarity. You want `/resume` and `/context-capsule` to work. You want the AI to surface what matters and not surface what doesn't. You want fewer questions, sharper outputs, no surprises.
 
 **As maintainer**, you're focused on the framework's coherence as a thing other people might one day use. You're willing to add friction to your daily workflow if it improves the framework's legibility for everyone else. You're willing to say no to a skill that solves your problem in a one-off way if it doesn't generalize.
 

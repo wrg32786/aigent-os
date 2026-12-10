@@ -45,13 +45,13 @@ Priority order — first match wins:
 1. `context_pressure: critical` → recommend `capsule`
 2. `memory_candidate_backlog > 10` → recommend `digest`
 3. `hestia_last_sweep` is null OR more than 7 days ago → recommend `sweep` (v0.4.4)
-4. `decision_reviews_due > 0` → recommend (no action, surface in /open)
+4. `decision_reviews_due > 0` → recommend (no action, surface it to the operator)
 5. All low → `none`
 
 ## When to run
 
-- On `/open` (auto, briefly)
-- Before `/close` (to inform the close protocol)
+- When re-grounding after `/resume` (briefly)
+- Before `/context-capsule` (to inform the capsule's waiting_on)
 - Anytime principal asks "how am I doing"
 - Before dispatching a heavy multi-agent task (catches "you're already at high context pressure")
 

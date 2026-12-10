@@ -63,7 +63,7 @@ After all requested sections are durably written:
 ```
 
 4. Write `.aigent/first-run-done` for compatibility with older installs.
-5. Teach or remind the operator of `/open`, normal work, and `/close`.
+5. Teach or remind the operator of `/resume`, normal work, and `/context-capsule`.
 
 Do not mark the installation ready when required writes failed.
 

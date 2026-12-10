@@ -1,9 +1,9 @@
 #!/bin/bash
 # consciousness-boot.sh — aigent-OS capability manifest loader
 # Single responsibility: output a compact summary of what the AIgent IS right now.
-# Called by /open. Not a monolith — reads state files, reports, exits.
+# Nothing in the current lifecycle calls it; run it by hand. Not a monolith: reads state files, reports, exits.
 #
-# Output: structured text block that gets included in /open orientation.
+# Output: a structured text block for orientation.
 # Spec: [[concepts/aigent-OS Refactor Spec]] Phase 3
 
 ROOT="${AIGENT_ROOT:-$(cd "$(dirname "$0")/.." && pwd)}"

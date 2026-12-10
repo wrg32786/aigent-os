@@ -189,7 +189,7 @@ A stock install declares nothing and keeps the documented default, `vault/memory
 
 Failure is loud and never sideways. A declaration that is missing on disk, malformed, absolute, escaping the root, passing through a symlink, or in an unreadable marker throws a `MemoryRootError` whose message starts with `MEMORY-ROOT:`. The resume verb then reads no capsule and names the fault in the injected procedure; the hooks refuse to write and say so on stderr; `scripts/doctor.sh` reports FAIL and `--attest` records a finding; the installer refuses to install. When a root is declared, the default candidates are not consulted at all, so a dead default tree beside the live one can never become active again.
 
-One family of files has a second answer. A stock install ships its skill ledgers (`SKILL_LEDGER.md`, `SKILL_CHAINS.md`, and `SKILL_GAPS.md`) in a `memory/` seed tree beside `vault/memory`, and `/open` and `/close` read them there. That stays exactly as it was: the resolver answers `--ledgers` with that seed tree on an undeclared install when it exists, and with the one declared tree on a seat that declares its root, so a declared seat has one tree and a stock install is unchanged.
+One family of files has a second answer. A stock install ships its skill ledgers (`SKILL_LEDGER.md`, `SKILL_CHAINS.md`, and `SKILL_GAPS.md`) in a `memory/` seed tree beside `vault/memory`, and the retired `/open` and `/close` skills read them there. That stays exactly as it was: the resolver answers `--ledgers` with that seed tree on an undeclared install when it exists, and with the one declared tree on a seat that declares its root, so a declared seat has one tree and a stock install is unchanged.
 
 Shell consumers ask the same resolver: `node daemons/memory-root.cjs --root <install root>` prints the resolved path (`--relative` for the path relative to the root, `--allow-missing` for the installer, which resolves in order to create, `--ledgers` for the skill-ledger location). Python daemons ask through `daemons/memory_root.py`, which carries no rule of its own. `AIGENT_STATE_HOME_DIR`, the test and probe diversion lever, is honored first and the declaration is read under the diverted base, so a diverted hook never touches the real seat.
 
@@ -199,7 +199,7 @@ Claude Code keeps its state, including every session transcript, under its confi
 
 ## Context-pressure self-refresh (retired in v0.9.1)
 
-`daemons/ctx-refresh-sensor.mjs` is now a compatibility stub (`process.exit(0)`): the 60%/75% self-refresh reflex, the `CAPSULE_VERB_AUTOFIRE` autofire path, and the request-gated refresh cycle it depended on (`refresh-request.mjs`, `refresh-cycle.mjs`, `refresh-cursor.mjs`) are removed along with the rest of the tower. The file is kept only because an existing `settings.json` may still name it as a `PreToolUse` hook; it does nothing when invoked. `daemons/statusline-ctx.sh` still writes `~/.claude/ctx-refresh/<session-id>.json`; nothing in the box currently reads that file, but a fork is free to re-wire its own sensor against it.
+`daemons/ctx-refresh-sensor.mjs` is now a compatibility stub (`process.exit(0)`): the 60%/75% self-refresh reflex, the `CAPSULE_VERB_AUTOFIRE` autofire path, and the request-gated refresh cycle it depended on (`refresh-request.mjs`, `refresh-cycle.mjs`, `refresh-cursor.mjs`) are removed along with the rest of the tower. The file is kept only because an existing `settings.json` may still name it as a `PreToolUse` hook; it does nothing when invoked. `daemons/statusline-ctx.sh` still writes `~/.claude/ctx-refresh/<session-id>.json`, and `daemons/capsule-nudge.mjs` and the refresh transport (`daemons/auto-clear-transport.mjs`) read it for context pressure, so keep the status line wired.
 
 ## Operator sovereignty (never violate)
 
@@ -224,7 +224,7 @@ The v0.9.0 beta's known issue (an automated refresh cycle could try to stamp a f
 | `daemons/sessionstart-reinject.mjs` | Warm-start reinject + resume-verb carrier: SessionStart(all sources) hook |
 | `daemons/stop-capsule-writer.mjs` | Every-turn rolling capsule delta writer: Stop hook |
 | `daemons/ctx-refresh-sensor.mjs` | Compatibility stub (PreToolUse): self-refresh reflex retired |
-| `daemons/statusline-ctx.sh` | Context-percentage writer (currently unread by anything in the box) |
+| `daemons/statusline-ctx.sh` | Context-percentage writer, read by `capsule-nudge.mjs` and the refresh transport |
 | `skills/context-capsule/SKILL.md` | The capsule verb, explicit invocation |
 | `skills/resume/SKILL.md` | The resume verb, explicit invocation |
 
