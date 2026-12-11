@@ -9,7 +9,7 @@ import { dirname, join } from 'node:path'
 import { test } from 'node:test'
 import { stripTypeScriptTypes } from 'node:module'
 
-const { logLine, UNLINK, MOVE, WRITE, OWNER_PID, PID_DEAD, safeName } = await import('../hooks/register.ts')
+const { logLine, UNLINK, MOVE, WRITE, OWNER_PID, PID_DEAD, safeName, ADMISSION_RENEW_MS } = await import('../hooks/register.ts')
 
 const SEAT = 'testseat'
 const LEG = '[refresh-cycle] Run the fleet resume lifecycle verb now. Load the newest valid capsule.\nROOM-LIFECYCLE resume-done 20260101-0000-aaaaaaaa'
@@ -67,10 +67,22 @@ export const inspection = { tick, pointerHold, findPointers, pointerChecks, mute
   const writes = []
   const logs = []
   let now = Date.parse('2026-10-24T12:00:00Z')
+  // $.fs versions for conditional writes and removes: a file this rig did not write stands at 1.
+  const versions = new Map()
+  let versionSeq = 1
+  const version = p => (existsSync(p) ? versions.get(p) ?? 1 : 0)
+  // hooks.timeout fires the next submit window at once, never the turn wait. The admission lock's
+  // renewal timers never reach a test's own r.clock.after, which counts and runs submit windows;
+  // this rig does not run them.
+  let after = (ms, fn) => {
+    if (hooks.timeout && ms !== 60 * 60_000) { delete hooks.timeout; queueMicrotask(fn) }
+    return { cancel() {} }
+  }
   const $ = {
     clock: {
       now: async () => now,
-      after: (ms, fn) => { if (hooks.timeout && ms !== 60 * 60_000) { delete hooks.timeout; queueMicrotask(fn) } return { cancel() {} } },
+      get after() { return (ms, fn) => ms === ADMISSION_RENEW_MS ? { cancel() {} } : after(ms, fn) },
+      set after(fn) { after = fn },
       every: () => ({ cancel() {} }),
     },
     env: { get: async () => undefined },
@@ -94,8 +106,20 @@ export const inspection = { tick, pointerHold, findPointers, pointerChecks, mute
         }
         return readFileSync(p, 'utf8')
       },
-      write: async (p, t) => { writes.push(p); if (p.includes('mod-delivery-ledger') && t.includes('"status":"submitting"')) await fire('write'); writeFileSync(p, t) },
-      stat: async p => { const s = statSync(p); return { size: s.size, mtimeMs: s.mtimeMs, kind: s.isDirectory() ? 'dir' : 'file', isLink: false } },
+      write: async (p, t, opt) => {
+        writes.push(p)
+        if (p.includes('mod-delivery-ledger') && t.includes('"status":"submitting"')) await fire('write')
+        if (opt?.ifVersion !== undefined && opt.ifVersion !== version(p)) return { isSet: false, version: version(p) }
+        writeFileSync(p, t)
+        versions.set(p, ++versionSeq)
+        if (opt?.ifVersion !== undefined) return { isSet: true, version: versionSeq }
+      },
+      remove: async (p, opt) => {
+        if (opt?.ifVersion !== undefined && opt.ifVersion !== version(p)) return { isDeleted: false, version: version(p) }
+        rmSync(p)
+        return { isDeleted: true, version: 0 }
+      },
+      stat: async p => { const s = statSync(p); return { size: s.size, mtimeMs: s.mtimeMs, kind: s.isDirectory() ? 'dir' : 'file', isLink: false, version: version(p) } },
       list: async d => readdirSync(d, { withFileTypes: true }).map(e => ({ name: e.name, kind: e.isDirectory() ? 'dir' : 'file' })),
     },
     process: {

@@ -6,13 +6,35 @@ import type { On, PromptSubmitResult, Hook, CatchHandler, EngineInterface } from
 import { MOVE, OWNER_PID, PID_DEAD, UNLINK, WRITE, pointerText } from '../hooks/register.ts'
 
 import {
-  ROOT, ROOM, LOG, CYCLE, INBOX, PROCESSED, CLAIMED, RENAME, CONFIGURED,
-  line, envelope, ENVELOPE, READY, TURN, A_POINTER, asPeerPrompt,
+  ROOT, ROOM, LOG, CYCLE, LOCK, INBOX, PROCESSED, CLAIMED, RENAME, CONFIGURED,
+  line, envelope, ENVELOPE, IDLE, READY, TURN, A_POINTER, asPeerPrompt,
 } from './fixtures.ts'
 
 type Entries = Record<string, { status: string }>
 
 let directModuleId = 0
+
+// $.fs writes and removes over a fixture's file map, with ifVersion as the engine answers it
+// (the admission lock): a file the fixture seeded stands at 1, each write takes the next number.
+function versioned(files: Map<string, string>) {
+  const versions = new Map<string, number>()
+  let seq = 1
+  const version = (p: string) => (files.has(p) ? versions.get(p) ?? 1 : 0)
+  return {
+    version,
+    write: async (p: string, text: string, options?: { ifVersion?: number }) => {
+      if (options?.ifVersion !== undefined && options.ifVersion !== version(p)) return { isSet: false, version: version(p) }
+      files.set(p, text)
+      versions.set(p, ++seq)
+      return options?.ifVersion === undefined ? undefined : { isSet: true, version: seq }
+    },
+    remove: async (p: string, options?: { ifVersion?: number }) => {
+      if (options?.ifVersion !== undefined && options.ifVersion !== version(p)) return { isDeleted: false, version: version(p) }
+      files.delete(p)
+      return { isDeleted: true, version: 0 }
+    },
+  }
+}
 
 test('FENCE H: a dropped catch replay releases only its admits, preserving a quoted pointer on a copied event', async () => {
   // Drive the actual registered hook and catch directly so a post-next failure
@@ -31,6 +53,7 @@ test('FENCE H: a dropped catch replay releases only its admits, preserving a quo
     return { catch: (handler: typeof recover) => { if (name === 'prompt.submit') recover = handler } }
   }) as unknown as On, CONFIGURED.options)
   const files = new Map(Object.entries(READY))
+  const cas = versioned(files)
   const slots = new Map<string, { value: unknown; version: number }>()
   const delivered: string[] = []
   let tickAgain = () => {}
@@ -40,8 +63,9 @@ test('FENCE H: a dropped catch replay releases only its admits, preserving a quo
     fs: {
       exists: async (p: string) => files.has(p) || isDir(p),
       read: async (p: string) => { if (!files.has(p)) throw new Error('ENOENT'); return files.get(p)! },
-      write: async (p: string, text: string) => { files.set(p, text) },
-      stat: async (p: string) => { if (!files.has(p) && !isDir(p)) throw new Error('ENOENT'); return { kind: isDir(p) ? 'dir' : 'file', size: files.get(p)?.length ?? 0, mtimeMs: 0, isLink: false } },
+      write: cas.write,
+      remove: cas.remove,
+      stat: async (p: string) => { if (!files.has(p) && !isDir(p)) throw new Error('ENOENT'); return { kind: isDir(p) ? 'dir' : 'file', size: files.get(p)?.length ?? 0, mtimeMs: 0, isLink: false, version: cas.version(p) } },
       list: async (p: string) => [...files.keys()].filter(file => file.startsWith(`${p}/`) && !file.slice(p.length + 1).includes('/')).map(file => ({ name: file.slice(p.length + 1), kind: 'file' })),
     },
     env: { get: async () => undefined },
@@ -124,11 +148,12 @@ async function round18(minutes = 0.05) {
     return { catch: (handler: typeof recover) => { if (name === 'prompt.submit') recover = handler } }
   }) as unknown as On, { ...CONFIGURED.options, submitTimeoutMinutes: minutes })
   let time = 0
-  const timers = new Map<number, { at: number; run: () => void }>()
+  const timers = new Map<number, { at: number; run: () => void; ms: number }>()
   const windows: number[] = []
   let timerId = 0
   const flush = async () => { for (let i = 0; i < 1000; i++) await Promise.resolve() }
   const files = new Map(Object.entries(READY))
+  const cas = versioned(files)
   const slots = new Map<string, { value: unknown; version: number }>()
   const delivered: string[] = []
   let tickAgain = () => {}
@@ -139,7 +164,7 @@ async function round18(minutes = 0.05) {
       after: (ms: number, run: () => void) => {
         windows.push(ms)
         const id = ++timerId
-        timers.set(id, { at: time + ms, run })
+        timers.set(id, { at: time + ms, run, ms })
         return { cancel: () => { timers.delete(id) } }
       },
       every: (_ms: number, run: () => void) => { tickAgain = run; return { cancel() {} } },
@@ -147,8 +172,9 @@ async function round18(minutes = 0.05) {
     fs: {
       exists: async (p: string) => files.has(p) || isDir(p),
       read: async (p: string) => { if (!files.has(p)) throw new Error('ENOENT'); return files.get(p)! },
-      write: async (p: string, text: string) => { files.set(p, text) },
-      stat: async (p: string) => { if (!files.has(p) && !isDir(p)) throw new Error('ENOENT'); return { kind: isDir(p) ? 'dir' : 'file', size: files.get(p)?.length ?? 0, mtimeMs: 0, isLink: false } },
+      write: cas.write,
+      remove: cas.remove,
+      stat: async (p: string) => { if (!files.has(p) && !isDir(p)) throw new Error('ENOENT'); return { kind: isDir(p) ? 'dir' : 'file', size: files.get(p)?.length ?? 0, mtimeMs: 0, isLink: false, version: cas.version(p) } },
       list: async (p: string) => [...files.keys()].filter(file => file.startsWith(`${p}/`) && !file.slice(p.length + 1).includes('/')).map(file => ({ name: file.slice(p.length + 1), kind: 'file' })),
     },
     env: { get: async () => undefined },
@@ -216,7 +242,9 @@ async function round18(minutes = 0.05) {
     await flush()
     assert.equal(status(), 'submitting')
   }
-  return { engine, files, windows, flush, advance, turnStart, turnEnd, status, pendingLeg, submit, recover, next, tick: () => tickAgain(), timers, enter: (value: PromptSubmitResult) => enter(value), reject: (error: Error) => reject(error), end: () => end(engine, { sessionId: 'alpha-sid', reason: 'clear' } as never, next as never) }
+  const held = (id: string) => (slots.get('ledger')?.value as Record<string, Record<string, { status: string; attempts?: number }>>)?.alpha?.[id]
+  const edge = () => end(engine, { sessionId: 'alpha-sid', reason: 'clear' } as never, next as never)
+  return { engine, files, cas, delivered, held, windows, flush, advance, turnStart, turnEnd, status, pendingLeg, submit, recover, next, edge, tick: () => tickAgain(), timers, enter: (value: PromptSubmitResult) => enter(value), reject: (error: Error) => reject(error), end: () => end(engine, { sessionId: 'alpha-sid', reason: 'clear' } as never, next as never) }
 }
 
 // Run teardown even for the final direct-hook test and when an assertion fails.
@@ -263,7 +291,11 @@ round18Test('round18 J(c): rejecting now at wait start cannot park a three-hour 
   const now = h.engine.clock.now
   h.engine.fs.read = (async (p: string) => {
     const value = await read(p)
-    if (p === CYCLE && h.status() === 'submitting') h.engine.clock.now = async () => { throw new Error('no now') }
+    if (p === CYCLE && h.status() === 'submitting') {
+      // The freshness read right before the submit answers; the wait start's read is refused.
+      let fresh = true
+      h.engine.clock.now = async () => { if (fresh) { fresh = false; return now() } throw new Error('no now') }
+    }
     return value
   }) as unknown as typeof h.engine.fs.read
   await h.pendingLeg()
@@ -289,7 +321,10 @@ round18Test('round18 J(d): WAIT deadline cannot shorten a completion window', as
   assert.equal(h.status(), 'submitting')
   await h.advance(1)
   assert.equal(h.status(), 'submitting:unresolved')
-  assert.equal(h.timers.size, 0)
+  // The admission lock's renewal (every 10 s) runs on while the submit is unsettled: one timer, no more.
+  const timers = [...h.timers.values()]
+  assert.equal(timers.filter(timer => timer.ms !== 10_000).length, 0)
+  assert.ok(timers.filter(timer => timer.ms === 10_000).length <= 1, 'at most one renewal timer')
 })
 
 round18Test('round18 J(e): the first ninety-minute window starts at completion', async () => {
@@ -532,4 +567,378 @@ for (const identical of [false, true]) round18Test(`round22 cap: overflow never 
   for (let i = 0; i < 65 && !h.files.has(`${PROCESSED}/${identical ? 'a.json' : 'cap64.json'}`); i++) { h.tick(); await h.flush() }
   assert.equal(h.files.has(`${PROCESSED}/${identical ? 'a.json' : 'cap64.json'}`), true)
   if (!identical) assert.equal(h.files.has(`${PROCESSED}/cap0.json`), true)
+})
+
+// The admission lock (review finding 10). The other side of the protocol, a refresh owner
+// arming a clear: it takes <memory root>/runtime/admission.lock by create, or by a takeover at
+// the version seen once its deadline_at has passed, persists clear_intent and keeps the lock.
+// It never waits. It acts on the fixture's file map synchronously, so it can run before any
+// host call, synchronous ones included.
+const T0 = Date.parse('2026-10-07T18:30:00Z')
+const iso = (ms: number) => new Date(ms).toISOString()
+const ARMED = JSON.stringify({ state: 'idle', clear_intent: { at: '2026-10-07T18:30:00.000Z' }, hold: null })
+const ownerLock = (deadline: number) => JSON.stringify({ holder: 'refresh-owner', id: 'cycle', stage: 'arm', acquired_at: iso(deadline - 25_000), deadline_at: iso(deadline) })
+type Harness = Awaited<ReturnType<typeof round18>>
+function ownerArms(h: Harness, now = T0): boolean {
+  const seen = h.cas.version(LOCK)
+  if (seen !== 0) {
+    let deadline = NaN
+    try { deadline = Date.parse(JSON.parse(h.files.get(LOCK)!).deadline_at) } catch {}
+    if (!(now > deadline)) return false
+  }
+  void h.cas.write(LOCK, ownerLock(now + 25_000), { ifVersion: seen })
+  h.files.set(CYCLE, ARMED)
+  return true
+}
+const settled = async (h: Harness) => { await h.flush(); await h.flush() }
+const lockDeadline = (h: Harness) => JSON.parse(h.files.get(LOCK)!).deadline_at
+const recordLogs = (h: Harness) => {
+  const logs: string[] = []
+  h.engine.ui.log = (text => { logs.push(text) }) as typeof h.engine.ui.log
+  return logs
+}
+
+round18Test('admission lock: a refresh owner arming before any host call of a tick never has mail enter after its clear_intent', async () => {
+  // The owner runs before the k-th call to any function of any $ noun the harness gives the
+  // module (clock, fs, env, session, state, store, process, prompt.read, ui), from the turn end
+  // that starts the tick to its submit, for every k. $.prompt.submit is the entry judged.
+  let point = 0
+  for (let fired = true; fired; ) {
+    const h = await round18()
+    const events: string[] = []
+    let calls = 0
+    fired = false
+    const target = ++point
+    for (const [noun, host] of Object.entries(h.engine as unknown as Record<string, Record<string, unknown>>)) {
+      for (const [verb, real] of Object.entries(host)) {
+        if (typeof real !== 'function' || (noun === 'prompt' && verb === 'submit')) continue
+        host[verb] = (...args: unknown[]) => {
+          if (++calls === target) {
+            fired = true
+            if (ownerArms(h)) events.push('armed')
+          }
+          return (real as (...args: unknown[]) => unknown)(...args)
+        }
+      }
+    }
+    const submit = h.engine.prompt.submit
+    h.engine.prompt.submit = (e => { events.push('submit'); return submit(e) }) as typeof submit
+    await h.turnEnd('other')
+    await settled(h)
+    const armed = events.indexOf('armed')
+    assert.ok(armed === -1 || !events.slice(armed).includes('submit'), `host call ${target}: ${events.join(' ')}`)
+  }
+  assert.ok(point > 20)
+})
+
+round18Test('admission lock: past deadline_at between the hold re-read and the submit, an owner takes the lock over and arms, and the tick defers', async () => {
+  const h = await round18()
+  const events: string[] = []
+  const read = h.engine.fs.read
+  h.engine.fs.read = (async (p: string) => {
+    const text = await read(p)
+    if (p === CYCLE && h.held('room:alpha:a.json')?.status === 'submitting') {
+      // The re-read has its answer; the clock passes deadline_at before the entry.
+      h.engine.clock.now = async () => T0 + 26_000
+      if (ownerArms(h, T0 + 26_000)) events.push('armed')
+    }
+    return text
+  }) as typeof read
+  const submit = h.engine.prompt.submit
+  h.engine.prompt.submit = (e => { events.push('submit'); return submit(e) }) as typeof submit
+  await h.turnEnd('other')
+  await settled(h)
+  assert.deepEqual(events, ['armed'])
+  assert.equal(h.held('room:alpha:a.json')?.status, 'deferred:admission-locked')
+  assert.equal(h.files.has(`${INBOX}/a.json`), true)
+})
+
+round18Test('admission lock: past deadline_at between the pointer fence hold read and next(e), an owner takes the lock over and arms, and the pointer is held', async () => {
+  const h = await round18()
+  const events: string[] = []
+  const read = h.engine.fs.read
+  h.engine.fs.read = (async (p: string) => {
+    const text = await read(p)
+    if (p === CYCLE) {
+      h.engine.clock.now = async () => T0 + 26_000
+      if (ownerArms(h, T0 + 26_000)) events.push('armed')
+    }
+    return text
+  }) as typeof read
+  const next = (async () => { events.push('passed'); return {} }) as unknown as typeof h.next
+  const result = await h.submit(h.engine, asPeerPrompt(A_POINTER), next)
+  await settled(h)
+  assert.deepEqual(events, ['armed'])
+  assert.equal('drop' in result, true)
+})
+
+round18Test('admission lock: a refresh owner arming between the pointer fence hold read and next(e) never has the pointer pass after its clear_intent', async () => {
+  const h = await round18()
+  const events: string[] = []
+  const read = h.engine.fs.read
+  h.engine.fs.read = (async (p: string) => {
+    const text = await read(p)
+    // Right after the fence's hold read, before its next(e).
+    if (p === CYCLE && ownerArms(h)) events.push('armed')
+    return text
+  }) as typeof read
+  const next = (async () => { events.push('passed'); return {} }) as unknown as typeof h.next
+  const result = await h.submit(h.engine, asPeerPrompt(A_POINTER), next)
+  await settled(h)
+  assert.deepEqual(events, ['passed'])
+  assert.equal('drop' in result, false)
+  // Released once next(e) settled: the owner can arm now.
+  assert.equal(h.files.has(LOCK), false)
+  assert.equal(ownerArms(h), true)
+})
+
+round18Test('admission lock: a refresh owner cannot take the lock while delivery holds it', async () => {
+  const h = await round18()
+  let lockAtSubmit: string | undefined
+  let ownerArmed: boolean | undefined
+  const submit = h.engine.prompt.submit
+  h.engine.prompt.submit = (async (e: { text: string }) => {
+    lockAtSubmit = h.files.get(LOCK)
+    ownerArmed = ownerArms(h)
+    return submit(e as never)
+  }) as typeof submit
+  await h.turnEnd('other')
+  await settled(h)
+  assert.equal(ownerArmed, false)
+  assert.equal(JSON.parse(lockAtSubmit!).holder, 'fleet-delivery')
+  assert.equal(h.files.get(CYCLE), IDLE)
+  assert.equal(h.held('room:alpha:a.json')?.status, 'submitted')
+  // Released once the submit settled: the owner can arm now.
+  assert.equal(h.files.has(LOCK), false)
+  assert.equal(ownerArms(h), true)
+})
+
+round18Test('admission lock: a lock past its deadline_at is taken over and the item submitted', async () => {
+  const h = await round18()
+  h.files.set(LOCK, ownerLock(T0 - 1))
+  const writes: string[] = []
+  const write = h.engine.fs.write
+  h.engine.fs.write = (async (p: string, text: string, options?: { ifVersion: number }) => {
+    const answer = await write(p, text, options as { ifVersion: number })
+    if (p === LOCK) writes.push(`${options?.ifVersion} ${answer.isSet}`)
+    return answer
+  }) as typeof write
+  await h.turnEnd('other')
+  await settled(h)
+  assert.equal(h.delivered.length, 1)
+  assert.equal(h.held('room:alpha:a.json')?.status, 'submitted')
+  // The dead holder's lock (version 1) was taken over, then removed at delivery's version.
+  assert.deepEqual(writes, ['0 false', '1 true'])
+  assert.equal(h.files.has(LOCK), false)
+})
+
+round18Test('admission lock: a lock a live holder still holds defers the item without a try', async () => {
+  const h = await round18()
+  const lock = ownerLock(T0 + 10_000)
+  h.files.set(LOCK, lock)
+  await h.turnEnd('other')
+  await settled(h)
+  assert.equal(h.delivered.length, 0)
+  assert.equal(h.held('room:alpha:a.json')?.status, 'deferred:admission-locked')
+  assert.equal(h.held('room:alpha:a.json')?.attempts ?? 0, 0)
+  assert.equal(h.files.get(LOCK), lock)
+  assert.equal(h.files.has(`${INBOX}/a.json`), true)
+  // The holder removes its lock: the next tick delivers, as the first try.
+  h.files.delete(LOCK)
+  h.tick()
+  await settled(h)
+  assert.equal(h.delivered.length, 1)
+  assert.equal(h.held('room:alpha:a.json')?.status, 'submitted')
+  assert.equal(h.held('room:alpha:a.json')?.attempts, 1)
+})
+
+round18Test('admission lock: an unsettled submit keeps the lock renewed, and renewal stops with one line at the cap', async () => {
+  const h = await round18()
+  const logs = recordLogs(h)
+  await h.pendingLeg()
+  assert.equal(h.files.has(LOCK), true)
+  assert.equal(lockDeadline(h), iso(T0 + 25_000))
+  await h.advance(10_000)
+  assert.equal(lockDeadline(h), iso(T0 + 35_000))
+  // The cap: renewal stops 65 minutes after the submit was handed over, said once.
+  await h.advance(65 * 60_000 - 10_000)
+  const last = lockDeadline(h)
+  assert.equal(last, iso(T0 + 65 * 60_000 - 10_000 + 25_000))
+  assert.equal(logs.filter(text => text.includes('stopped renewing the admission lock')).length, 1)
+  await h.advance(60_000)
+  assert.equal(lockDeadline(h), last)
+  assert.equal(logs.filter(text => text.includes('stopped renewing the admission lock')).length, 1)
+  // Past its last deadline_at an owner takes it over; the late settlement's remove misses.
+  assert.equal(ownerArms(h, T0 + 66 * 60_000), true)
+  h.enter({ text: 'entered' })
+  await settled(h)
+  assert.equal(JSON.parse(h.files.get(LOCK)!).holder, 'refresh-owner')
+})
+
+round18Test('admission lock: a submit unsettled past deadline_at keeps the lock from an owner, and it is gone once the submit settles', async () => {
+  const h = await round18()
+  await h.pendingLeg()
+  const seenAtStart = h.cas.version(LOCK)
+  await h.advance(30_000)
+  assert.equal(ownerArms(h, T0 + 30_000), false)
+  // An owner that ignores deadline_at and tries both writes it could make still misses both:
+  // a create, and a takeover at the version it saw at the start, which the renewals have moved on.
+  assert.equal((await h.cas.write(LOCK, ownerLock(T0 + 55_000), { ifVersion: 0 }))?.isSet, false)
+  assert.equal((await h.cas.write(LOCK, ownerLock(T0 + 55_000), { ifVersion: seenAtStart }))?.isSet, false)
+  assert.equal(h.files.get(CYCLE), JSON.stringify({ state: 'idle', clear_intent: null, hold: null }))
+  h.enter({ text: 'entered' })
+  await settled(h)
+  assert.equal(h.status(), 'submitted')
+  assert.equal(h.files.has(LOCK), false)
+})
+
+round18Test('admission lock: with two submits unsettled under the lock, the first settling leaves it to the second', async () => {
+  const h = await round18()
+  await h.pendingLeg()
+  h.files.set(`${INBOX}/b.json`, ENVELOPE)
+  let pass: ((value: object) => void) | undefined
+  const pointer = h.submit(h.engine, asPeerPrompt(pointerText('alpha', 'beta', 'b.json')), (() => new Promise(done => { pass = done })) as never)
+  await settled(h)
+  // Both stay unsettled past the first deadline_at.
+  await h.advance(30_000)
+  h.enter({ text: 'entered' })
+  await settled(h)
+  assert.equal(h.files.has(LOCK), true)
+  assert.equal(typeof pass, 'function')
+  pass!({})
+  await pointer
+  await settled(h)
+  assert.equal(h.files.has(LOCK), false)
+})
+
+round18Test('admission lock: a renewal write that throws keeps the lock and is tried again 2 s later', async () => {
+  const h = await round18()
+  await h.pendingLeg()
+  const write = h.engine.fs.write
+  let throws = 1
+  h.engine.fs.write = (async (p: string, text: string, options?: { ifVersion: number }) => {
+    if (p === LOCK && options?.ifVersion && throws-- > 0) throw new Error('EBUSY')
+    return write(p, text, options as { ifVersion: number })
+  }) as typeof write
+  await h.advance(10_000)
+  assert.equal(h.files.has(LOCK), true)
+  assert.equal(lockDeadline(h), iso(T0 + 25_000))
+  await h.advance(2_000)
+  assert.equal(h.files.has(LOCK), true)
+  assert.equal(lockDeadline(h), iso(T0 + 37_000))
+  assert.equal(ownerArms(h, T0 + 30_000), false)
+})
+
+round18Test('admission lock: a submit that throws at once leaves no lock behind', async () => {
+  const h = await round18()
+  const ops: string[] = []
+  const { write, remove } = h.engine.fs
+  h.engine.fs.write = (async (p: string, text: string, options?: { ifVersion: number }) => {
+    if (p === LOCK) ops.push(`write lock ${options?.ifVersion}`)
+    return write(p, text, options as { ifVersion: number })
+  }) as typeof write
+  h.engine.fs.remove = (async (p: string, options?: { ifVersion: number }) => {
+    ops.push(`remove ${p === LOCK ? 'lock' : p}`)
+    return remove(p, options as { ifVersion: number })
+  }) as typeof remove
+  h.engine.prompt.submit = (() => { throw new Error('refused at once') }) as unknown as typeof h.engine.prompt.submit
+  await h.turnEnd('other')
+  await settled(h)
+  assert.deepEqual(ops, ['write lock 0', 'remove lock'])
+  assert.equal(h.files.has(LOCK), false)
+  assert.equal(h.held('room:alpha:a.json')?.status, 'deferred:submit-rejected')
+})
+
+round18Test('admission lock: an engine without conditional writes is said once and stops the tick before a claim', async () => {
+  const h = await round18()
+  const logs = recordLogs(h)
+  const write = h.engine.fs.write
+  // An older engine: the condition is ignored and the write answers nothing.
+  h.engine.fs.write = (async (p: string, text: string) => { await write(p, text) }) as typeof write
+  await h.turnEnd('other')
+  await settled(h)
+  h.tick()
+  await settled(h)
+  h.tick()
+  await settled(h)
+  assert.equal(logs.filter(text => text.includes('no conditional $.fs.write')).length, 1)
+  const rows = h.files.get(LOG)!.split('\n').filter(Boolean).map(raw => JSON.parse(raw.replace(/^\d+ /, '')))
+    .filter(row => row.id === 'room:alpha:a.json').map(row => row.status)
+  assert.deepEqual(rows, ['submitting', 'deferred:admission-locked'])
+  assert.equal(h.delivered.length, 0)
+})
+
+// What the ledger holds after the two deliveries below, with or without the lock.
+const ROWS = [
+  'room:alpha:a.json submitting 1 2026-10-07T18:30:00.000Z',
+  'room:alpha:a.json submitted 1 2026-10-07T18:30:00.000Z',
+  'room:alpha:b.json submitting 1 2026-10-07T18:30:00.000Z',
+  'room:alpha:b.json submitted 1 2026-10-07T18:30:00.000Z',
+]
+
+round18Test('admission lock: with no refresh cycle active the ledger is as before, and each admission creates and removes the lock once', async () => {
+  const h = await round18()
+  h.files.set(`${INBOX}/b.json`, envelope('beta', 'second from beta'))
+  const ops: string[] = []
+  const { write, remove } = h.engine.fs
+  h.engine.fs.write = (async (p: string, text: string, options?: { ifVersion: number }) => {
+    if (p === LOCK) ops.push(`write lock ${options?.ifVersion}`)
+    return write(p, text, options as { ifVersion: number })
+  }) as typeof write
+  h.engine.fs.remove = (async (p: string, options?: { ifVersion: number }) => {
+    ops.push(`remove ${p === LOCK ? 'lock' : p}`)
+    return remove(p, options as { ifVersion: number })
+  }) as typeof remove
+  await h.turnEnd('other')
+  await settled(h)
+  h.tick()
+  await settled(h)
+  const rows = h.files.get(LOG)!.split('\n').filter(Boolean).map(raw => JSON.parse(raw.replace(/^\d+ /, '')))
+    .filter(row => String(row.id).startsWith('room:')).map(row => `${row.id} ${row.status} ${row.attempts ?? '-'} ${row.at}${row.detail ? ` ${row.detail}` : ''}`)
+  assert.deepEqual(rows, ROWS)
+  assert.equal(h.delivered.length, 2)
+  assert.equal(h.files.has(LOCK), false)
+  assert.deepEqual(ops, ['write lock 0', 'remove lock', 'write lock 0', 'remove lock'])
+})
+
+
+round18Test('admission lock: a session edge during the pointer fence freshness read holds the pointer, not passes it unbound', async () => {
+  const h = await round18()
+  await h.turnStart('t1')
+  const read = h.engine.fs.read
+  const now = h.engine.clock.now
+  // After the fence's hold read, the next clock read is the freshness read right before next(e):
+  // a session edge lands during it and clears the pointer's provisional binding.
+  let armed = false
+  h.engine.fs.read = (async (p: string) => {
+    const value = await read(p)
+    if (p === CYCLE) armed = true
+    return value
+  }) as unknown as typeof h.engine.fs.read
+  h.engine.clock.now = (async () => {
+    if (armed) { armed = false; await h.edge() }
+    return now()
+  }) as typeof now
+  let passed = false
+  const answer = await h.submit(h.engine, { ...asPeerPrompt(A_POINTER), turnId: 't1' }, (async () => { passed = true; return {} }) as never)
+  h.engine.clock.now = now
+  h.engine.fs.read = read
+  assert.equal(passed, false, 'the pointer must not pass with its binding cleared')
+  assert.ok(/pointer binding lost during hold check/.test(JSON.stringify(answer ?? null)), "the pointer is held for its lost binding")
+})
+
+round18Test('admission lock: renewals that keep throwing past deadline_at say so once, with the item id', async () => {
+  const h = await round18()
+  const logs = recordLogs(h)
+  await h.pendingLeg()
+  const write = h.engine.fs.write
+  h.engine.fs.write = (async (p: string, text: string, options?: { ifVersion: number }) => {
+    if (p === LOCK && options?.ifVersion) throw new Error('EBUSY')
+    return write(p, text, options as { ifVersion: number })
+  }) as typeof write
+  await h.advance(40_000)
+  const lapses = logs.filter(text => text.includes('passed its deadline_at unconfirmed'))
+  assert.equal(lapses.length, 1)
+  assert.ok(/leg\.json/.test(lapses[0] ?? ""), "the lapse names the item")
+  h.engine.fs.write = write
 })

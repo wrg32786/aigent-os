@@ -5,7 +5,7 @@ import {
 } from '../tests/fixtures.ts'
 import type { On, PromptSubmitResult, Hook, CatchHandler, EngineInterface } from 'claude-code'
 
-import { MOVE, OWNER_PID, PID_DEAD, UNLINK, WRITE, safeName, renameArgv, ROOM_SEND_TOOL, pointerText, roomFileName, findPointers, pointerOnly, FENCE_VERSION, versionAtLeast } from './register'
+import { ADMISSION_RENEW_MS, MOVE, OWNER_PID, PID_DEAD, UNLINK, WRITE, safeName, renameArgv, ROOM_SEND_TOOL, pointerText, roomFileName, findPointers, pointerOnly, FENCE_VERSION, versionAtLeast } from './register'
 
 const JOB_OWNER = `${ROOT}/.aigent/job-delivery.json`
 const SCRIPT = `${ROOT}/daemons/job-results.mjs`
@@ -13,6 +13,8 @@ const SCRIPT = `${ROOT}/daemons/job-results.mjs`
 // POSIX constants compares equal to what the engine hands the hooks on every platform.
 const norm = (path: string) => path.replace(/\\/g, '/').replace(/^[A-Za-z]:(?=\/)/, '')
 const logTemp = /\/runtime\/mod-delivery-ledger\.[a-z0-9_-]+\.jsonl\.tmp(?:-[a-z0-9]+-[a-z0-9]*-[0-9]+)?$/
+// The admission lock, beside the refresh cycle file.
+const admissionFile = /\/runtime\/admission\.lock$/
 
 const WITH_JOBS = { options: { ...CONFIGURED.options, jobSeat: 'alpha' } }
 
@@ -120,7 +122,8 @@ function seat(on: On, world: World = {}) {
     if (name === 'clock.after') {
       const after = args[0] as Hook<'clock.after'>
       return on('clock.after', ($, e, next) => {
-        world.afterMs?.push(e.ms)
+        // The admission lock's renewal timer is not a submit window.
+        if (e.ms !== ADMISSION_RENEW_MS) world.afterMs?.push(e.ms)
         return after($, e, next)
       })
     }
@@ -140,6 +143,11 @@ function seat(on: On, world: World = {}) {
   // A folder exists when some file lies under it.
   const dirs = new Set(world.dirs ?? [])
   const isDir = (path: string) => dirs.has(path) || [...files.keys()].some(key => key.startsWith(`${path}/`))
+  // The admission lock is written and removed only with ifVersion; a file
+  // seeded by a test stands at 1, each write takes the next number.
+  const versions = new Map<string, number>()
+  let versionSeq = 1
+  const versionOf = (path: string) => (files.has(path) ? versions.get(path) ?? 1 : 0)
   on('session.id', () => ({ value: world.sessionId ?? 'alpha-sid' }))
   on('fs.exists', async ($, e) => {
     const path = norm(e.path)
@@ -151,7 +159,7 @@ function seat(on: On, world: World = {}) {
     const path = norm(e.path)
     const text = files.get(path)
     const isLink = (world.links ?? []).includes(path)
-    if (text !== undefined) return { value: { kind: 'file' as const, size: text.length, mtimeMs: 1, isLink } }
+    if (text !== undefined) return { value: { kind: 'file' as const, size: text.length, mtimeMs: 1, isLink, version: versionOf(path) } }
     if (isDir(path)) return { value: { kind: 'dir' as const, size: 0, mtimeMs: 0, isLink } }
     return { deny: 'ENOENT' }
   })
@@ -173,6 +181,15 @@ function seat(on: On, world: World = {}) {
       files.set(norm(e.path), e.text)
       return { value: undefined }
     }
+    if (e.ifVersion !== undefined) {
+      const path = norm(e.path)
+      expect(path).toMatch(admissionFile)
+      const now = versionOf(path)
+      if (e.ifVersion !== now) return { value: { isSet: false, version: now } }
+      files.set(path, e.text)
+      versions.set(path, ++versionSeq)
+      return { value: { isSet: true, version: versionSeq } }
+    }
     // Only the log's temp file: the log itself is replaced by a rename.
     expect(norm(e.path)).toMatch(logTemp)
     await world.beforeLogWrite?.()
@@ -183,6 +200,15 @@ function seat(on: On, world: World = {}) {
     writes.count++
     files.set(norm(e.path), e.text)
     return { value: undefined }
+  })
+  on('fs.remove', ($, e) => {
+    const path = norm(e.path)
+    expect(path).toMatch(admissionFile)
+    expect(e.ifVersion).toBeDefined()
+    const now = versionOf(path)
+    if (e.ifVersion !== now) return { value: { isDeleted: false, version: now } }
+    files.delete(path)
+    return { value: { isDeleted: true, version: 0 } }
   })
   on('fs.list', ($, e) => {
     const dir = `${norm(e.path)}/`
@@ -2896,8 +2922,10 @@ for (const bare of [false, true]) test(`#126 no clock await separates the final 
   let rechecks = 0
   let clockReads = 0
   opts.afterExists = async path => {
+    // The hold check follows the gate, so a bound admission cannot race a claim there: the
+    // admission lock's freshness read after it is outside the window guarded here.
+    if (path === CYCLE) opts.beforeNow = undefined
     if (path !== `${CLAIMED}/a.json` || ++rechecks !== 1) return
-    opts.afterExists = undefined
     // The former clock await let a claim race the sample and admissionTurns
     // binding. The gate now orders both, and tickOwned identifies prior claims.
     opts.beforeNow = async () => {
@@ -3303,7 +3331,9 @@ for (const failure of ['completion', 'submit']) test(`FENCE J (no stamp): a reje
   await w.clock.advance(15_000)
   await w.clock.settle()
   opts.beforeNow = undefined
-  expect(rejected).toBe(failure === 'completion')
+  // For 'submit' the refusal lands on the admission lock's renewal (every 10 s while the submit
+  // is unsettled), which retries 2 s later; the submit wait itself samples nothing.
+  expect(rejected).toBe(true)
   expect(w.held('room:alpha:leg.json')?.status).toBe('submitting')
   enter({ text: 'entered' })
   await w.clock.settle()
@@ -3337,7 +3367,13 @@ for (const clockFailure of ['submit', 'wait']) for (const outcome of ['entry', '
   if (clockFailure === 'wait') opts.beforeNow = refuse
   await w.clock.advance(3000)
   await w.clock.settle()
-  // Row J never samples now: this refusal remains armed for other clock users.
+  // Row J never samples now. On the submit path the admission lock's freshness read right
+  // before the submit takes the refusal: no clock answer is not fresh, so the item defers untried.
+  if (clockFailure === 'submit') {
+    expect(refused).toBe(1)
+    expect(w.held('room:alpha:leg.json')?.status).toBe('deferred:admission-locked')
+    return
+  }
   expect(refused).toBe(0)
   opts.beforeNow = undefined
   expect(w.held('room:alpha:leg.json')?.status).toBe('submitting')
