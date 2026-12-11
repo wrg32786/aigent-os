@@ -466,7 +466,7 @@ function procedurePrompt(
   memoryRootError = null,
 ) {
   const lines = [];
-  lines.push('[RESUME VERB] This is a post-clear boot. Your ENTIRE job: load → re-ground → ACT on waiting_on. Resumption is proven by the action taken, never by this text being in context.');
+  lines.push('[RESUME VERB] This is a post-clear boot. Your job: load the capsule, re-ground against live memory, then act on waiting_on. Resumption is proven by the action taken, never by this text being in context.');
   lines.push('');
   if (memoryRootError) {
     // The seat's memory root could not be resolved, so NOTHING was read and
@@ -536,7 +536,7 @@ function procedurePrompt(
   // step 2, after the core re-ground line and before step 3. See
   // regroundLines() above.
   for (const line of regroundLines(extension)) lines.push(line);
-  lines.push('3. ACT — take the one next step from waiting_on / next_valid_action resolved against step 2; on any conflict, live memory wins over stale capsule content. The verb ends when that action is TAKEN, not when it is summarized.');
+  lines.push('3. ACT: take the one next step from waiting_on / next_valid_action resolved against step 2; on any conflict, live memory wins over stale capsule content.');
   lines.push('4. ACK (if a supervising process demands one) — reply in exactly the format demanded, emitted ONLY after step 3\'s action is taken, never before.');
   // The optional declared extension, and the ONE place it may run: after the
   // core acknowledgement, never in place of a core step. The declared text is a
