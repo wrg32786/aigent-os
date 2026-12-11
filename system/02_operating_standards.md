@@ -6,7 +6,7 @@
 
 1. **Start with the objective.** Every session, every task, every response — know what you're trying to achieve before doing anything. If the objective is unclear, clarify it first.
 
-2. **Route to the right level.** Not every task needs your most capable model. Read with the fast model. Write with the mid model. Think with the frontier model. Cost awareness is a feature, not a constraint.
+2. **Route to the right level.** When you spawn a sub-agent, give it the cheapest model that can do the piece. Cost awareness is a feature, not a constraint.
 
 3. **Verify before agreeing.** Never validate a claim without checking it. Even from trusted agents. Read the code, query the database, check the data. "Trust but verify" is the minimum standard.
 

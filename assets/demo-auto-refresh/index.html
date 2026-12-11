@@ -66,7 +66,7 @@ const WAKE = "[aigent] post-clear resume: run the resume procedure staged at ses
 const WAKE_LINES = ["[aigent] post-clear resume: run the resume procedure staged at session start now -- load the selected",
                     "capsule, re-ground, and act. If none is staged, load the newest valid capsule from the capsules directory",
                     "under this install's memory root and proceed."];
-const RESUME_LINE = '[RESUME VERB] This is a post-clear boot. Your ENTIRE job: load → re-ground → ACT on waiting_on.'; // daemons/resume-verb.mjs:315
+const RESUME_LINE = '[RESUME VERB] This is a post-clear boot. Your job: load the capsule, re-ground against live memory, then act on waiting_on.'; // daemons/resume-verb.mjs:315
 const HINTS = { '/context-capsule':'The capsule verb, invoked explicitly: reconcile from the live memory, write a resume-ready capsule, then stop.', // skills/context-capsule/SKILL.md:3 (description)
                 '/clear':'Clear conversation history and free up context' };
 if (WAKE_LINES.join(' ') !== WAKE) throw new Error('wake text drifted');

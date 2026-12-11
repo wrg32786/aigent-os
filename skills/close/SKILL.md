@@ -1,6 +1,6 @@
 ---
 name: close
-description: "Save session outcomes to durable vault memory and prepare a resume point. Use when ending a session, wrapping up, or done for today."
+description: "Deprecated: /context-capsule replaced this. Use only when the operator types /close by name; when they wrap up, offer /context-capsule instead."
 trigger: /close
 status: DEPRECATED by the two-verb lifecycle — see skills/context-capsule/SKILL.md. /context-capsule absorbs /close; there is no separate close ceremony. Kept for manual invocation during the transition; not deleted.
 ---

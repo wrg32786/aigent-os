@@ -69,7 +69,7 @@ There's no command you have to remember to run. A rolling, best-effort capsule a
 
 When you want a clean, deliberate checkpoint instead (a thread genuinely wrapping, a handoff, or a pause before something risky), run `/context-capsule`. It:
 
-1. **Reconciles** from the live session log, active priorities, and this session's git commits (2–4 reads, not a transcript re-read).
+1. **Reconciles** from the live session log, active priorities, and this session's git commits (only what the capsule needs, not a transcript re-read).
 2. **Writes** a capsule to `vault/memory/capsules/<YYYY-MM-DD>-<slug>.md` with the fields a fresh session needs to act on: `id`, `objective`, `waiting_on`, `next_valid_action`.
 3. **Stops.** One line acknowledging the capsule path, then silence (it doesn't stamp a pointer or digest; there is none); `validateCapsuleText()` (`daemons/capsule-verb.mjs`) can check the required fields and reports problems if anything is missing.
 

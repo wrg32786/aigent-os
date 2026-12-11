@@ -1,6 +1,6 @@
 ---
 name: open
-description: "Boot a session, load vault context, and surface what matters. Use when opening a session, saying good morning, or starting work."
+description: "Deprecated: /resume replaced this. Use only when the operator types /open by name; a session start or a greeting needs nothing, since /resume runs on its own."
 trigger: /open
 status: DEPRECATED by the two-verb lifecycle — see skills/resume/SKILL.md. /resume absorbs /open; the post-clear boot runs it automatically via daemons/resume-verb.mjs. Kept for manual invocation during the transition; not deleted.
 ---

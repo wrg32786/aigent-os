@@ -2,28 +2,16 @@
   {
     "name": "open",
     "triggers": [
-      "start session",
-      "begin work",
-      "load context",
-      "session start",
-      "new session",
-      "boot up",
-      "what did we leave off"
+      "/open"
     ],
-    "why": "Start session, load vault context, surface open threads and priorities"
+    "why": "Deprecated: /resume replaced this and runs on its own after a clear. Only when the operator types /open"
   },
   {
     "name": "close",
     "triggers": [
-      "end session",
-      "wrap up",
-      "commit memory",
-      "session close",
-      "end of session",
-      "save session",
-      "close out"
+      "/close"
     ],
-    "why": "End session, commit memory, write daily note + SESSION_LOG entry"
+    "why": "Deprecated: /context-capsule replaced this. Only when the operator types /close"
   },
   {
     "name": "brief",
