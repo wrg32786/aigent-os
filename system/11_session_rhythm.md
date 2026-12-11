@@ -1,6 +1,6 @@
 # 11 — Session Rhythm
 
-Every session follows this structure. No exceptions.
+Every session follows this structure; the resume and the autosave run on their own.
 
 ## `/resume` — Session Start
 
@@ -13,16 +13,16 @@ This runs automatically: the full procedure fires on `SessionStart(clear)` via `
 ## During the Session
 
 - **Stay on objective** — Resist tangents. If something interesting comes up that's off-topic, note it in the idea queue and return to the task.
-- **Route correctly** — If the task needs a sub-agent, delegate immediately. Don't do engineering work in the strategy session.
+- **Route correctly.** Delegate a piece only when it is large and independent; otherwise do it in this session.
 - **Track decisions** — Any decision made during the session gets logged to the decision log.
 - **Surface blockers** — If something is blocked, say so immediately. Don't wait to be asked.
 - **Keep the conversation anchored** — Challenge drift. Reduce ambiguity. Force prioritization. Maintain practical realism.
 
 ## `/context-capsule` — Checkpoint or Close
 
-1. **Reconcile** — re-read the session log, active priorities, and this session's git commits. Record what happened, not what was said. Budget: 2–4 reads, no more.
+1. **Reconcile.** Re-read the session log, active priorities, and this session's git commits. Record what happened, not what was said. A runner-requested capsule has a 20-minute answer window, so read only what the capsule needs.
 2. **Write** the capsule — `vault/memory/capsules/<YYYY-MM-DD>-<slug>.md`, with `id`, `objective`, `waiting_on`, and `next_valid_action` all non-empty, plus the reference-only body sections (`Done`, `Historical-Errors → Resolutions`, `Files-Read / Files-Modified`, etc.).
-3. **Stop** — one line naming the capsule path, then silence. There's no separate stamping step: `daemons/capsule-verb.mjs` exports `validateCapsuleText()` as a content-gate check available for a self-check or a test, not a trusted writer that stamps a pointer or a digest.
+3. **Stop.** Emit the exact line `Capsule Complete, Ready For Clear` and nothing after it: any other words after the capsule stall the runner's clear (`skills/context-capsule/SKILL.md`, step 7). There's no separate stamping step: `daemons/capsule-verb.mjs` exports `validateCapsuleText()` as a content-gate check available for a self-check or a test, not a trusted writer that stamps a pointer or a digest.
 
 A rolling, best-effort version of this already runs on every `Stop` event (`daemons/stop-capsule-writer.mjs`), so nothing is lost if a session just ends without a deliberate checkpoint. Invoke `/context-capsule` explicitly when a thread is genuinely wrapping, a handoff is happening, or you want a clean checkpoint before something risky — not as a ceremony owed at the end of every session.
 

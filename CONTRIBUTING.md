@@ -14,7 +14,7 @@ The highest-value contributions, ranked by leverage:
 
 ## What probably doesn't land
 
-- New base system docs in `system/00–14`. Those are the kernel; changes go through deeper review.
+- New base system docs in `system/` (00 to 15). Those are the kernel; changes go through deeper review.
 - Personality prompts. aigent-OS is operational, not conversational. "You are a helpful assistant"-style prompts get rejected.
 - Heavy dependencies. Zero-build, zero-server is a hard constraint. Anything requiring a database, a backend, or a Python virtualenv beyond what's already there is a tougher sell.
 
@@ -33,11 +33,11 @@ The highest-value contributions, ranked by leverage:
 
 Rules in `CLAUDE.md`, `system/`, and `vault/concepts/` follow the META section in `system/rule-writing.md`:
 
-- Use absolute directives (NEVER / ALWAYS)
+- Say when a rule applies and why; keep NEVER for hard limits, with the reason
 - Lead with why
 - Be concrete
 - Minimize examples
-- Bullets over paragraphs
+- Prose for behavior, bullets for lists
 
 If a new rule duplicates an existing one, update the existing; don't add another.
 

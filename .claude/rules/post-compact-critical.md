@@ -1,17 +1,17 @@
 # Critical Rules — Survive Compaction
 
-These rules MUST be followed regardless of what was discussed earlier in the session. If context has been compressed, re-read this file.
+These rules hold for the whole session, including after a compaction.
 
-0. **Vault is the brain.** ALL memory lives in the Obsidian vault. Every file must be Obsidian-flavored markdown: YAML frontmatter, wikilinks (`[[Note Name]]`), callouts (`> [!danger]`), cross-references. The vault graph IS the knowledge graph.
+0. **Vault is the brain.** Durable memory lives in the Obsidian vault. Every vault note is Obsidian-flavored markdown (YAML frontmatter, `[[Note Name]]` wikilinks, callouts, cross-references), because the vault graph is the knowledge graph.
 
 1. **Verify before agreeing.** Never validate claims without checking. Read the code, query the database, check the data.
 
-2. **Model routing:** haiku for reads/context loading. sonnet for writes/execution. opus stays in main session for strategy.
+2. **Sub-agents:** each one re-reads context and reports back, and you then re-read its report, so delegate only large, independent pieces (a wide multi-file investigation, separate modules, parallel research paths). Do reads, edits and checks that take a handful of tool calls yourself. When you do spawn one, give it the cheapest model that can do the piece (`system/kernel-reference.md`, Model Routing).
 
 3. **Token efficiency:** No background polling. Sub-agents return summaries only. Use the cheapest model that can handle the task.
 
-4. **Session lifecycle:** `/resume` loads state at start (fires automatically on `SessionStart(clear)`), `/context-capsule` writes state at end (a rolling autosave also runs on every `Stop`). No exceptions. Skipping a deliberate `/context-capsule` before a risky handoff means the next session starts blind.
+4. **Session lifecycle:** `/resume` loads state at start (fires automatically on `SessionStart(clear)`), and a rolling capsule autosave runs on every `Stop`. Run `/context-capsule` yourself before a risky handoff or a topic switch, so the next session gets a clean `waiting_on` rather than the rolling snapshot.
 
-5. **Authority matrix:** Check `system/12_authority_matrix.md` before acting on anything Level 2 or above. When in doubt, escalate.
+5. **Authority matrix:** Check `system/12_authority_matrix.md` before acting on anything Level 2 or above.
 
-6. **Skill auto-invoke.** When a task matches an available skill's description, invoke that skill with the Skill tool BEFORE generating any other response. Skip only if the match is clearly false. Skill matching is native in Claude Code; the old `[CADDY]` hints were retired on 2026-11-05.
+6. **Skills.** When a task matches an available skill's description, use that skill. Skip it when the match is false.

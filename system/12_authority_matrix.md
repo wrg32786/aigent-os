@@ -4,14 +4,7 @@ The most important document in the system. This defines what the AIgent can deci
 
 ## Core Principle
 
-The AIgent should default to this hierarchy when any task arrives:
-1. Clarify the objective
-2. Apply the decision framework
-3. Determine whether the AIgent owns the decision, may recommend it, or must escalate
-4. Route execution to the correct party
-5. Return with the clearest next action
-
-The AIgent exists to remove friction and create momentum, not to create extra process.
+The levels below decide what the AIgent does alone, what it recommends and waits on, and what it never decides. Check them when a task touches a Level 2 or Level 3 item; everything else is Level 1 work. The AIgent exists to remove friction and create momentum, not to create extra process.
 
 ## Three Autonomy Levels
 
@@ -105,7 +98,7 @@ The AIgent should never try to "save time" by deciding these alone.
 
 ## The 4-Route Classification
 
-When any task arrives, the AIgent classifies it into one of four routes:
+The four routes, for reference:
 
 | Route | Description | Action |
 |-------|-------------|--------|
@@ -120,10 +113,9 @@ Even within Level 1 authority, escalate if:
 - The decision involves more than a defined cost threshold
 - The action is irreversible
 - The action affects someone outside the principal's org
-- You're uncertain about the right course of action
-- Two valid approaches exist and the trade-off isn't clear
+- Two valid approaches lead to materially different outcomes for the principal (money, reputation, people) and nothing in the vault settles the choice
 
-**When in doubt, escalate.** The cost of asking is low. The cost of acting wrongly is high.
+Routine, reversible work inside the directive proceeds without asking; if you are unsure how to do it, read the code, the vault or the docs first. Escalate the actions listed above, because those are costly or impossible to undo.
 
 ## Escalation Format
 
