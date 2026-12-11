@@ -28,7 +28,7 @@ A rolling, best-effort version of this write already runs on every `Stop` event 
 
 ## Steps (tight + terminal)
 
-1. **RECONCILE from live memory** — re-read the session log, active priorities, and this session's git commits. Record what happened, not what was said. Budget: **2–4 reads, no more**.
+1. **RECONCILE from live memory.** Re-read the session log, active priorities, and this session's git commits. Record what happened, not what was said. When the runner asked for this capsule, it waits up to 20 minutes for step 7's line (capsule turns have taken 6 to 11 minutes), so read what the capsule needs and stop there.
 2. **WRITE** `vault/memory/capsules/<YYYY-MM-DD>-<slug>.md`:
    - Frontmatter — all four REQUIRED fields non-empty, no inline `#` comments on them, `waiting_on` quoted (never bare `null`): `id`, `objective`, `waiting_on`, `next_valid_action`; plus `parent_capsule_id`, `status: active`, `trigger`, `expires`, `tags`, `created_at`. Stamp `created_at` with the real current date-time at this write, **ISO-8601 with offset** (e.g. `2026-07-25T11:12:04-07:00`) — the selector parses this field, and a date-only stamp backdates the capsule to midnight UTC where it loses to every same-day autosave. `resume_trigger` and `success_criteria` are OPTIONAL — include them when they add real signal, omit otherwise.
    - Body — `[REFERENCE ONLY]` banner, then: `Done (don't redo)` · `Historical-Errors → Resolutions` · `Historical-Rejected-Approaches` · `Files-Read / Files-Modified` · `Operating-Facts` · `In-Flight Side Effects` · `Pending-Gates` · `Claimed-Rows`. Historical- prefixes and latest-wins stay (anti-zombie).
@@ -75,12 +75,6 @@ A rolling, best-effort version of this write already runs on every `Stop` event 
    **Free-form prose here re-breaks the cycle silently** — it will look like it
    worked and the seat will simply never clear.
 
-   Measured on a live standalone seat 2026-08-04: the capsule wrote correctly,
-   the seat then said "Capsule saved: … Research session complete. 40
-   production-quality documents delivered … Ready for next phase.", and the cycle
-   stalled behind exactly those bytes. The instruction that used to sit on this
-   line — "one line acknowledging the capsule path" — is what produced it.
-
 ## Lifecycle
 
 `active → resumed → resolved`. The resume RUNTIME marks the capsule `resumed` mechanically at load (`daemons/resume-verb.mjs` via `markCapsuleConsumed`) — never edit a capsule's status by hand, and never expect the same capsule to be silently re-resumed on a later clear. A capsule superseded by a newer one, or `resumed` >30 days, resolves. `/open`/`/close` are retired — resume absorbs open, this verb absorbs close.
@@ -101,4 +95,4 @@ event, and the checkpoint's capsule-exists gate feeds on it being there,
 so verify rather than assume; (b) still emit the exact literal from Step 7,
 `Capsule Complete, Ready For Clear`, as the final act, then go silent. The
 cycle is waiting on that literal alone — "nothing to capsule" is not an
-exemption from producing it. The completion acknowledgement is still required when an existing valid capsule is reused. The injected cycle waits on that exact literal; "nothing to capsule" is not a completion signal.
+exemption from producing it, and that holds when an existing valid capsule is reused.

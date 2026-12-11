@@ -26,7 +26,7 @@ Individual skills may require additional context. Check the skill's preparation 
 **Gathering order:**
 1. **Check current instructions (instant)**: If your loaded instructions already contain a **Design Context** section, proceed immediately.
 2. **Check .impeccable.md (fast)**: If not in instructions, read `.impeccable.md` from the project root. If it exists and contains the required context, proceed.
-3. **Run impeccable teach (REQUIRED)**: If neither source has context, you MUST run /impeccable teach NOW before doing anything else. Do NOT skip this step. Do NOT attempt to infer context from the codebase instead.
+3. **Run impeccable teach**: If neither source has context and the operator is present, run /impeccable teach before design work, because code shows what was built, not who it is for. If nobody can answer (an unattended run), state the audience, use cases and tone you are assuming from the brief and the codebase, and mark them as assumptions for the operator to correct.
 
 ---
 

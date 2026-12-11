@@ -1,6 +1,6 @@
 ---
 name: self-review
-description: "Spawn a reviewer with specific verification questions. Use when reviewing code changes over 30 lines, across files, in hot paths or prompts, or with uncertainty."
+description: "Spawn a reviewer with specific verification questions. Use when the operator asks for a review, or before shipping a change whose failure would be costly and that no test covers."
 ---
 
 # Self-Review
@@ -9,12 +9,10 @@ Run an explicit second-pair-of-eyes pass on non-trivial work before declaring do
 
 ## When to RUN self-review
 
-- More than ~30 lines OR multi-file change
-- Hot path (many requests flow through this code)
-- Subtle interactions with code you might have missed
-- Prompt or output affecting user-visible content
-- Code not worked in recently (mental model might be stale)
-- Any genuine uncertainty after writing the change
+- The operator asks for a review
+- A change whose failure would be costly (a hot path, data, money, security) and that the tests do not cover
+
+For other changes, run the tests and the checks the task names in your own loop: a second agent re-reads the same code at full cost.
 
 ## When to SKIP self-review
 

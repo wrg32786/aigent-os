@@ -1,6 +1,6 @@
 ---
 name: orient
-description: "Provide orientation. Use when asking to orient or needing an initial orientation."
+description: "Point to the section of vault/concepts/MAP.md that answers where something lives, who handles it, or what rule applies. Use when the operator is lost or asks where X lives or who owns Y."
 ---
 
 # orient

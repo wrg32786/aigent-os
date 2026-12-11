@@ -1,6 +1,6 @@
 ---
 name: deep-recon
-description: "Run extended multi-agent reconnaissance and produce a structured recon document. Use when brainstorming deeply or exploring ideas from multiple angles."
+description: "Run multi-agent reconnaissance (8 to 12 sub-agents over 2 to 3 rounds) and produce a recon document. Use when the operator asks for deep recon or a multi-agent brainstorm by name."
 allowed-tools: Read, Grep, Glob, Write, Edit, WebSearch, WebFetch, Task, AskUserQuestion
 user-invocable: true
 ---

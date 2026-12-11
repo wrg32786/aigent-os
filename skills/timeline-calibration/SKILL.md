@@ -5,8 +5,7 @@ description: "Calibrate AI work estimates in tool calls and session cycles. Use 
 
 # Timeline Calibration
 
-> [!danger] HARD RULE — fires whenever you're about to quote a timeline
-> If this skill is invoked, you are about to quote a timeline using human-developer anchors. **STOP. Recalibrate.**
+Use this when you are about to quote how long work will take. Estimates anchored on human-developer speed overstate agent work by one to two orders of magnitude, and the principal plans around them.
 
 ## The recalibration table
 
@@ -45,11 +44,11 @@ Ask: **is the bottleneck me or external?**
 - **External** (waiting for principal approval, web fetches, running pipelines) → count the external clock honestly
 - **Mixed** → split the estimate: "5 min focused work + 10 min waiting on review"
 
-## The recalibration loop
+## Measure, do not recall
 
-This rule self-improves over time. Every time you quote an estimate and then ship the work, compare estimate vs actual. Update the calibration anchors above with the new data point. Each session, the rule gets sharper.
+The anchors above were measured on one earlier model and one seat; speed changes with the model and the effort setting. Prefer real durations: the `[CLOCK]` lines in this session show how long similar work took. Quote from those when you have them, and say when an estimate rests on the anchors instead.
 
-The first version of this rule said "5-10 file build = 2-5 minutes." Recalibrated after one session of actual ship data: "5-10 file build in parallel writes = 1-2 minutes." Will continue to tighten.
+Record estimate against actual in the session log, not in this file: a reinstall replaces shipped skills.
 
 ## When in doubt
 
