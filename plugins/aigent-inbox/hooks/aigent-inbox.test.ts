@@ -319,7 +319,8 @@ test('a given, unacknowledged answer is offered once more after a session start;
   expect(r.submits).toHaveLength(1)
   const statuses = Object.fromEntries(r.ledger().map(l => [l.id, l.status]))
   expect(statuses[id]).toBe('reoffered')
-  expect(statuses[`inbox:done:1:${POSTED + 6}`]).toBe('acked-or-changed')
+  // The acknowledged one is never offered, whatever its ledger line says.
+  expect(r.submits.some(text => text.includes('decision done'))).toBe(false)
 })
 
 test('two writers of the ledger: a lost version reads again, and both lines stay', OPTS, async ($, on) => {
@@ -426,13 +427,16 @@ test('an owner file that does not parse is taken over', OPTS, async ($, on) => {
   expect(r.submits).toHaveLength(1)
 })
 
-test('a submit left unrecorded more than a day ago is final: never resent, never offered again', OPTS, async ($, on) => {
+test('an answer picked up more than a day ago and never acknowledged is final: not sent, shown as not delivered', OPTS, async ($, on) => {
   const id = `inbox:lock:1:${POSTED + 5}`
-  const inbox: Inbox = { answers: { lock: answer({ seen: true, pickedUpBy: 'gamma' }) }, decisions: { lock: decision() } }
+  const inbox: Inbox = { answers: { lock: answer({ seen: true, pickedUpBy: 'gamma', pickedUpAt: NOW - 2 * 24 * 60 * 60_000 }) }, decisions: { lock: decision() } }
   const r = rig(on, $, { inbox, files: { [LEDGER]: JSON.stringify({ id, status: 'submitting', at: NOW - 2 * 24 * 60 * 60_000 }) + '\n' } })
   await r.start()
   await r.turn()
+  await r.start()
   expect(r.submits).toEqual([])
+  expect(inbox.answers.lock!.data.refused).toBe('expired')
+  expect(r.ledger().at(-1)).toEqual(expect.objectContaining({ id, status: 'expired' }))
 })
 
 test('an answer whose decision now names another seat is skipped: never refused, never logged, and the seat is read again', OPTS, async ($, on) => {
@@ -488,5 +492,29 @@ test('an owner file that does not parse but was written just now is left alone',
   const r = rig(on, $, { inbox, files: { [OWNER]: '{"session":"s2","at":' }, freshFiles: [OWNER] })
   await r.start()
   expect(r.files.get(OWNER)).toBe('{"session":"s2","at":')
+  expect(r.submits).toEqual([])
+})
+
+test('a ledger moved aside never lets a picked-up answer out unmarked: ticks send nothing, a start sends it marked', OPTS, async ($, on) => {
+  const inbox: Inbox = { answers: { lock: answer() }, decisions: { lock: decision() } }
+  const r = rig(on, $, { inbox })
+  await r.start()
+  expect(r.submits).toHaveLength(1)
+  r.files.delete(LEDGER)
+  await r.turn()
+  await r.clock.advance(60_000)
+  await r.clock.settle()
+  expect(r.submits).toHaveLength(1)
+  await r.start()
+  expect(r.submits).toHaveLength(2)
+  expect(r.submits[1]!.split('\n')[0]).toBe('(Again, after a restart or a clear: act on it only if you have not already.)')
+})
+
+test('a closed decision is logged final and not refused', OPTS, async ($, on) => {
+  const inbox: Inbox = { answers: { lock: answer() }, decisions: { lock: decision({ status: 'done' }) } }
+  const r = rig(on, $, { inbox })
+  await r.start()
+  expect(r.ledger().map(l => l.status)).toEqual(['error:inbox-closed'])
+  expect(inbox.answers.lock!.data.refused).toBeUndefined()
   expect(r.submits).toEqual([])
 })

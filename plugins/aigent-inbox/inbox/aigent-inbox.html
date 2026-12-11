@@ -325,7 +325,9 @@ function renderPane(d) {
     const box2 = el("div", "answered");
     box2.append(el("div", null, "You answered: " + str(a.choice) + (a.text ? " “" + str(a.text) + "”" : "")),
       el("div", "meta", (a.seen ? "Picked up by " + str(d.seat) : "Not picked up yet") + " · " + ago(a.at) + " ago"));
-    if (a.refused) box2.append(el("div", "meta", "Not delivered: the card changed (" + str(a.refused) + "). Answer it again if it still needs you."));
+    if (a.refused) box2.append(el("div", "meta", (str(a.refused) === "expired"
+      ? "Not confirmed by " + str(d.seat) + " within a day of pickup"
+      : "Not delivered: the card changed (" + str(a.refused) + ")") + ". Answer it again if it still needs you."));
     if (!a.seen || a.refused) { const u = el("button", "rule", "Undo"); u.type = "button"; u.disabled = !db; u.addEventListener("click", () => undo(d)); box2.append(u); }
     p.append(box2);
   } else {

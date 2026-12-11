@@ -40,7 +40,7 @@ Setup: [`inbox/AIGENT-INBOX-SETUP.md`](../../inbox/AIGENT-INBOX-SETUP.md). The a
 **Which answers.**
 
 - It reads up to five pages of `answers/`, oldest first.
-- It skips answers that are acknowledged (`ackAt`) or picked up by another agent.
+- **The answer is the authority; the ledger is a cache.** The plain path takes only answers no one has picked up (`seen` not true) and not acknowledged (`ackAt`). An answer this agent picked up and that has no `ackAt` never takes the plain path, whatever the ledger says.
 - An answer is this agent's when its decision, read by id, names this agent's `seat`. Decisions are never listed, so their number has no limit.
 
 **Checks before delivery.**
@@ -50,9 +50,10 @@ Setup: [`inbox/AIGENT-INBOX-SETUP.md`](../../inbox/AIGENT-INBOX-SETUP.md). The a
   - it is at the answer's `rev`;
   - it shows the question and Yes text the answer recorded;
   - it was posted before the answer.
-- A decision that now names another seat, or is closed, is not this agent's: the cached seat is dropped and the answer is skipped, with nothing logged and nothing written to it.
+- A decision that now names another seat is not this agent's: the cached seat is dropped and the answer is skipped, with nothing logged and nothing written to it.
+- A closed decision is logged final as `error:inbox-closed`, with nothing written to the answer.
 - Any other failure is logged final as `error:inbox-<reason>`, and the reason is written back to the answer as `refused` (at the version read), so the page says why.
-- The answer is then marked `seen`, `pickedUpBy`, `pickedUpAt` and `pickedUpSession` with a conditional write.
+- Everything that can hold a submit (a turn in flight, a lost owner file, a draft in the box) is checked before the pickup. Then the answer is marked `seen`, `pickedUpBy`, `pickedUpAt` and `pickedUpSession` with a conditional write.
 
 **Submit.**
 
@@ -65,10 +66,12 @@ Setup: [`inbox/AIGENT-INBOX-SETUP.md`](../../inbox/AIGENT-INBOX-SETUP.md). The a
 
 **Again after a start or a clear.**
 
-- An answer this agent was given (`submitted` or `submitting`) but never acknowledged is offered once more, while it is under a day old.
+- An answer this agent picked up and that has no `ackAt` goes only through this marked path, read from the answer itself, never from the ledger.
+- It is offered once more after a session start or a clear, while its pickup is under a day old.
 - The offer starts "(Again, after a restart or a clear: act on it only if you have not already.)".
 - An offer held by a draft or a lost owner file waits for the next chance.
-- An acknowledged or changed answer is logged `acked-or-changed` and never offered again.
+- Past a day it is final: logged `expired`, with `refused: "expired"` on the answer, so the page shows it was not confirmed.
+- A ledger lost or moved aside therefore never lets an answer out unmarked.
 
 ## One session per name
 
@@ -91,7 +94,7 @@ Setup: [`inbox/AIGENT-INBOX-SETUP.md`](../../inbox/AIGENT-INBOX-SETUP.md). The a
 - One file per agent name, so one name never touches another's entries.
 - Every append is a conditional write over the version read. A lost race reads again, up to five times.
 - A torn last line (a write cut short) is cut off with a conditional write at the version read, and delivery goes on.
-- Any other damage (a bad line before the last, or a read shorter than the file) holds delivery for that name. It also files one card to the inbox, "<name>'s inbox ledger is damaged: move it aside?". Only a missing file counts as an empty ledger.
+- Any other damage (a bad line before the last, or a read shorter than the file) holds delivery for that name. It also files one card to the inbox that only reports it. Renaming the file restarts delivery safely, by the rule above. Only a missing file counts as an empty ledger.
 - The item id is `inbox:<decision>:<rev>:<answer time>`, so a reset `seen` replays nothing.
 
 ## Shared code

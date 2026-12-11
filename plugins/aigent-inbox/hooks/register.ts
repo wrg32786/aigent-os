@@ -334,10 +334,10 @@ async function fileDamage($: $, path: string): Promise<void> {
       op: 'set', path: `decisions/aigent-inbox-ledger-${safe(config.agent)}`,
       data: {
         rev: 1, status: 'open', kind: 'fleet', seat: config.agent, waitingSince: now,
-        q: `${config.agent}'s inbox ledger is damaged: move it aside?`,
-        ctx: `${path} has a line that cannot be read, so answers to ${config.agent} are not delivered until it is fixed.`,
-        yes: `Move the file aside (rename it), and the listener starts a new ledger; answers delivered in the last day may come once more, marked as a second offer.`,
-        more: 'No: delivery to this agent stays off until the file is fixed by hand.',
+        q: `${config.agent}'s inbox ledger is damaged`,
+        ctx: `${path} has a line that cannot be read, so answers to ${config.agent} are not delivered until the file is moved aside or fixed by hand.`,
+        yes: 'Nothing: this card only reports it, and no answer reaches this agent while the file is damaged.',
+        more: 'Renaming the file restarts delivery with a new ledger. Answers it already picked up and were not confirmed come once more within a day of pickup, marked as a second offer; older ones show as not delivered. Nothing goes out twice unmarked.',
       },
     }],
   })
@@ -435,23 +435,38 @@ async function submit($: $, item: string, text: string): Promise<'sent' | 'held'
   return 'sent'
 }
 
-// Answers this agent was given and has not acknowledged, offered once more
-// after a session start or a clear, while under a day old. 'none' when there
-// is nothing left to offer; 'held' when one waits for the next chance.
-async function reofferOne($: $, ledger: Map<string, Entry>): Promise<'sent' | 'held' | 'none'> {
+// The answer document is the authority on what was handed over; the ledger is
+// a cache. An answer this agent picked up (seen, pickedUpBy) and that has no
+// ackAt never takes the plain path, whatever the ledger says: it goes only
+// through this marked path, after a session start or a clear, while its
+// pickup is under a day old. Past that it is final and the page shows it as
+// not delivered. 'none' when nothing is left to offer; 'held' when one waits.
+async function againOne($: $, list: InboxDoc[], ledger: Map<string, Entry>): Promise<'sent' | 'held' | 'none'> {
   const now = await $.clock.now()
-  for (const entry of ledger.values()) {
-    if (!['submitted', 'submitting'].includes(entry.status) || now - entry.at > REOFFER_MS) continue
-    const id = entry.id.split(':')[1] ?? ''
-    const got = await fresh($, id)
-    if (got === 'deferred:inbox-unreachable') return 'held'
-    if (typeof got === 'string' || itemId(id, got.a) !== entry.id || got.a.ackAt !== undefined || name(got.a.pickedUpBy) !== config.agent
-      || inboxMismatch(got.d, got.a, config.agent)) {
-      if (!(await append($, entry.id, 'acked-or-changed'))) return 'held'
+  for (const doc of list) {
+    if (!INBOX_ID.test(doc.id) || doc.data.ackAt !== undefined || doc.data.seen !== true || name(doc.data.pickedUpBy) !== config.agent) continue
+    const item = itemId(doc.id, doc.data)
+    if (['reoffered', 'expired', 'acked-or-changed'].includes(ledger.get(item)?.status ?? '')) continue
+    const got = await fresh($, doc.id)
+    if (got === 'gone') continue
+    if (typeof got === 'string') {
+      if (got.startsWith('deferred:')) return 'held'
+      if (!(await append($, item, got))) return 'held'
       continue
     }
-    const sent = await submit($, entry.id, [AGAIN, inboxText(id, got.d, got.a), ACK_LINE(id)].join('\n'))
-    if (sent === 'sent') await append($, entry.id, 'reoffered')
+    if (itemId(doc.id, got.a) !== item || got.a.ackAt !== undefined || name(got.a.pickedUpBy) !== config.agent) continue
+    const picked = inboxNum(got.a.pickedUpAt)
+    if (!(now - (Number.isFinite(picked) ? picked : inboxNum(got.a.at)) <= REOFFER_MS)) {
+      if (await append($, item, 'expired')) await refuse($, doc.id, got.version, 'expired')
+      continue
+    }
+    const why = inboxMismatch(got.d, got.a, config.agent)
+    if (why) {
+      if (!(await append($, item, 'acked-or-changed'))) return 'held'
+      continue
+    }
+    const sent = await submit($, item, [AGAIN, inboxText(doc.id, got.d, got.a), ACK_LINE(doc.id)].join('\n'))
+    if (sent === 'sent') await append($, item, 'reoffered')
     return sent === 'failed' ? 'held' : sent
   }
   return 'none'
@@ -465,20 +480,20 @@ export async function deliver($: $): Promise<void> {
     if (!owned && !(await claim($))) return
     const ledger = await readLedger($)
     if (!ledger) return say($, 'the ledger file cannot be read whole; nothing is delivered until it can')
-    if (reoffer) {
-      const done = await reofferOne($, ledger)
-      if (done === 'none') reoffer = false
-      else return
-    }
     if (++ticks >= SEATS_FOR_TICKS) {
       seatOf = new Map()
       ticks = 0
     }
     const list = await answers($)
     if (!list) return
+    if (reoffer) {
+      const done = await againOne($, list, ledger)
+      if (done === 'none') reoffer = false
+      else return
+    }
+    // The plain path: only answers no one has picked up yet.
     for (const doc of list) {
-      if (!INBOX_ID.test(doc.id) || doc.data.ackAt !== undefined) continue
-      if (doc.data.seen === true && name(doc.data.pickedUpBy) !== config.agent) continue
+      if (!INBOX_ID.test(doc.id) || doc.data.ackAt !== undefined || doc.data.seen === true) continue
       const item = itemId(doc.id, doc.data)
       if (isFinal(ledger.get(item))) continue
       const seat = await seatFor($, doc.id)
@@ -490,29 +505,28 @@ export async function deliver($: $): Promise<void> {
         if (got.startsWith('error:')) await append($, item, got)
         return
       }
-      if (itemId(doc.id, got.a) !== item || got.a.ackAt !== undefined) continue
-      const picked = name(got.a.pickedUpBy) === config.agent
-      if (got.a.seen === true && !picked) continue
+      if (itemId(doc.id, got.a) !== item || got.a.ackAt !== undefined || got.a.seen === true) continue
       const why = inboxMismatch(got.d, got.a, config.agent)
-      if (why === 'other-seat' || why === 'closed') {
+      if (why === 'other-seat') {
         seatOf.delete(doc.id)
         continue
       }
       if (why) {
-        if (await append($, item, `error:inbox-${why}`)) await refuse($, doc.id, got.version, why)
+        if (await append($, item, `error:inbox-${why}`) && why !== 'closed') await refuse($, doc.id, got.version, why)
         continue
       }
-      if (!picked) {
-        const wrote = jsonLines(await call($, 'db_write', {
-          ops: [{
-            op: 'update', path: `answers/${doc.id}`, ifVersion: got.version,
-            data: { seen: true, pickedUpBy: config.agent, pickedUpAt: await $.clock.now(), pickedUpSession: await $.session.id() },
-          }],
-        }))
-        const first = wrote.find(isRecord)
-        const results = first && Array.isArray(first.results) ? first.results : []
-        if (!(isRecord(results[0]) && typeof results[0].version === 'number')) return
-      }
+      // Everything that can hold a submit is checked before the pickup, so an
+      // answer is picked up only when it is about to be handed over.
+      if (busy || !(await stillOwner($)) || (await $.prompt.read()).text !== '') return
+      const wrote = jsonLines(await call($, 'db_write', {
+        ops: [{
+          op: 'update', path: `answers/${doc.id}`, ifVersion: got.version,
+          data: { seen: true, pickedUpBy: config.agent, pickedUpAt: await $.clock.now(), pickedUpSession: await $.session.id() },
+        }],
+      }))
+      const first = wrote.find(isRecord)
+      const results = first && Array.isArray(first.results) ? first.results : []
+      if (!(isRecord(results[0]) && typeof results[0].version === 'number')) return
       await submit($, item, `${inboxText(doc.id, got.d, got.a)}\n${ACK_LINE(doc.id)}`)
       return
     }
