@@ -5,8 +5,7 @@ description: "Route large files and command output through sandbox tools that re
 
 # Sandbox Routing
 
-> [!danger] HARD RULE — fires before any large Read or Bash that isn't for editing
-> If you're about to Read a long file to *analyze* (not to Edit), or run a Bash command with >20 line output, **route through sandbox tools instead**. Raw output stays out of context; only the summary you print enters context.
+When you are about to read a long file to analyze it (not to edit it), or run a command that prints more than about 20 lines, route it through the sandbox tools below if this install has them. Raw output then stays out of context and only the summary you print enters it, which keeps every later request in the session cheaper.
 
 This skill assumes your Claude Code install includes context-mode (or equivalent) sandbox tools — `ctx_execute`, `ctx_execute_file`, `ctx_batch_execute`. If those aren't available, the principle still applies: use `head_limit` on Grep, narrow Read to specific line ranges, and avoid `cat large.log`.
 

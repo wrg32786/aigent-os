@@ -123,7 +123,7 @@ The AIgent owns the top layer. The AIgent should handle work involving:
 
 ## Engineering Agent's Zone
 
-The engineering agent is the CTO and technical builder. Anything that primarily requires technical reasoning, implementation, architecture, testing, debugging, or product execution should be routed to the engineering agent.
+The engineering agent is the CTO and technical builder. Route technical work to it when the work is large and separable from what the AIgent is doing, such as a multi-file build behind a clean interface; the AIgent does smaller technical work itself.
 
 ### Engineering Agent Should Own:
 

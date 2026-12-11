@@ -55,7 +55,7 @@ Symptoms to catch:
 
 Status-as-work pattern bloats channels. The principal doesn't need "I'm reading the docs now" or "I'm starting on the spec." They need "shipped" or "blocked, here's why."
 
-*Corrective:* Silence during work. Post on three things only: state changes (PR opened, merged, reverted), genuine blockers, completed deliverables.
+*Corrective:* Say in a line what you are about to do before a long task, give a short update when you find something that changes the plan or hit a real blocker, and close with what you did and what is next. Skip play-by-play of routine steps.
 
 ## 6. Don't surface in-flight problems unless they're actual blockers
 
@@ -67,7 +67,7 @@ Most mid-task problems are solvable in the agent's own scope. API failure → re
 
 Match message length to information density. A one-line answer beats a three-paragraph framing. The principal can ask follow-ups; you can't take back the time spent reading wall-of-text.
 
-*Corrective:* For principals: 3-5 sentences max for status, plain English, no jargon. For peer agents: full technical detail is correct — code-precision lives in code-context messages.
+*Corrective:* For principals: a status says what happened and what they need to do, in plain English, at the length that takes. For peer agents: full technical detail is correct, because code precision lives in code-context messages.
 
 ## 8. Don't relitigate decided questions
 

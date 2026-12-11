@@ -1255,6 +1255,28 @@ JS
 render_settings_template "$SETTINGS_SRC" "$RENDERED_TMPL" "$TARGET" \
   || fail "could not render a valid settings template"
 
+# Every command a settings template ever shipped for a hook that is now retired, rendered for this
+# root by the same renderer, so the mergers retire exactly what this installer would have written.
+# The rule and its limits are beside RETIRED_HOOK_IDENTITIES in the python merger below.
+RETIRED_RENDERED="$AIGENT_TMP/retired-hook-commands.json"
+cat > "$AIGENT_TMP/retired-hook-commands.template.json" <<'JSON'
+{
+  "retired_hook_commands": [
+    "bash __AIGENT_ROOT__/daemons/caddy.sh",
+    "bash \"__AIGENT_ROOT__/daemons/caddy.sh\"",
+    "bash __AIGENT_ROOT__/daemons/caddy-detect-new-skill.sh",
+    "bash \"__AIGENT_ROOT__/daemons/caddy-detect-new-skill.sh\"",
+    "bash __AIGENT_ROOT__/hooks/suggest-compact.sh",
+    "bash \"__AIGENT_ROOT__/hooks/suggest-compact.sh\"",
+    "node \"__AIGENT_ROOT__/daemons/ctx-refresh-sensor.mjs\"",
+    "node \"__AIGENT_ROOT__/daemons/gateguard.mjs\"",
+    "node \"__AIGENT_ROOT__/daemons/discipline-check.mjs\""
+  ]
+}
+JSON
+render_settings_template "$AIGENT_TMP/retired-hook-commands.template.json" "$RETIRED_RENDERED" "$TARGET" \
+  || fail "could not render the retired hook list"
+
 require_symlink_safe "$SETTINGS_DST"
 if [[ ! -f "$SETTINGS_DST" ]]; then
   cp "$RENDERED_TMPL" "$SETTINGS_DST"
@@ -1274,11 +1296,13 @@ import re
 import shlex
 import sys
 
-base_path, add_path, out_path = sys.argv[1:4]
+base_path, add_path, out_path, retired_path = sys.argv[1:5]
 with open(base_path, encoding="utf-8") as fh:
     base = json.load(fh)
 with open(add_path, encoding="utf-8") as fh:
     addition = json.load(fh)
+with open(retired_path, encoding="utf-8") as fh:
+    retired_commands = json.load(fh)["retired_hook_commands"]
 
 MANAGED_SCALARS = {
     ("env", "AIGENT_ROOT"),
@@ -1355,70 +1379,41 @@ def hook_identity(hook):
         return ""
     return "/".join(parts[-2:])
 
-# Hooks the framework once shipped and has since removed, by the same dir/basename identity. The
-# merge only ever added or replaced template hooks, so a removed hook stayed wired in every
-# existing install forever. A hook on this list is removed from every event, including events the
-# template does not have, and reported as "[merge] retired", but only when it is this install's own
-# copy and the command does nothing else. Any other match is kept and reported as "[merge] WARNING":
-# a script of the same name elsewhere belongs to the operator, and a compound command may carry
-# other work. The node merger below carries the identical list and rule.
+# Hooks the framework once shipped and has since removed. The merge only ever added or replaced
+# template hooks, so a removed hook stayed wired in every existing install forever. An entry is
+# removed, from every event, and reported as "[merge] retired" only when its whole command equals a
+# command this installer would itself have written for this install: every shape a template ever
+# shipped for a retired hook, rendered for --target by render_settings_template, the renderer that
+# renders the settings template, and handed to both mergers as one list. Nothing is parsed, expanded
+# or resolved, so the comparison cannot throw. On Windows it folds case and treats both slashes as
+# one; elsewhere it is byte for byte. Any other command that names a retired script below is kept
+# and reported as "[merge] WARNING": a script of the same name elsewhere belongs to the operator, and
+# a compound command may carry other work. A miss is always kept and warned, never deleted.
+# Accepted limits, not fixed: a per-directory case-sensitive Windows folder holding two installs
+# that differ only in case; and an install that was moved, or whose settings were rendered for
+# another spelling of the root, keeps its old entries and is warned.
 # 2026-11-05: Caddy (13 to 22 s per prompt, cancelled at its limit; replaced by
 # daemons/prompt-context.sh, skill matching is native in Claude Code).
+# 2026-12-09: ctx-refresh-sensor (an exit-0 stub), suggest-compact (PostToolUse stdout the model never
+# saw; the runner manages clears), discipline-check (Stop stdout the model never saw), and gateguard
+# (opt-in, a pause rather than a boundary).
+# An install with AIGENT_GATEGUARD on loses GateGuard's one-time denials per session: the first edit of each file, the first routine shell call, and the first use of each recognized destructive command were each denied once. A bare retry passed. Settings edits and read-only Git commands were exempt.
 RETIRED_HOOK_IDENTITIES = {
     "daemons/caddy.sh",
     "daemons/caddy-detect-new-skill.sh",
+    "daemons/ctx-refresh-sensor.mjs",
+    "hooks/suggest-compact.sh",
+    "daemons/discipline-check.mjs",
+    "daemons/gateguard.mjs",
 }
 
 COMPOUND_COMMAND = re.compile(r"&&|\|\||[;|&\n`]|\$\(")
 
-def norm_path(value):
-    value = value.replace("\\", "/").rstrip("/")
-    match = re.match(r"^/([A-Za-z])(/.*)?$", value)
-    if match:
-        value = match.group(1) + ":" + (match.group(2) or "")
-    return value.lower()
+def same_command(value):
+    return value.replace("\\", "/").lower() if os.name == "nt" else value
 
-def real_path(value):
-    # Canonical spelling of an absolute path so one file written two ways compares equal: symlinks
-    # resolved (macOS /var -> /private/var), and on Windows the /c/ and C:/ drive forms, case and 8.3
-    # short names unified. Only the directory is resolved, so a symlinked script is not followed
-    # away from this install. The nearest existing ancestor is resolved, so a path that is gone still
-    # compares. Relative and variable paths pass through.
-    value = value.replace("\\", "/")
-    if os.name == "nt":
-        match = re.match(r"^/([A-Za-z])(/.*)?$", value)
-        if match:
-            value = match.group(1) + ":" + (match.group(2) or "/")
-    if not (value.startswith("/") or re.match(r"^[A-Za-z]:/", value)):
-        return norm_path(value)
-    head, base = os.path.split(value.rstrip("/"))
-    tail = [base] if base else []
-    while head and not os.path.exists(head):
-        parent, name = os.path.split(head)
-        if parent == head:
-            break
-        tail.insert(0, name)
-        head = parent
-    return norm_path("/".join([os.path.realpath(head).replace("\\", "/")] + tail))
-
-def is_installed_copy(command, root):
-    # True when the hook's script is at this install's root: under the absolute root, under a variable
-    # that names the project, or relative to it.
-    tokens = tokenize(command)
-    raw = next((t for t in tokens[1:] if is_path_like(t)), tokens[0] if tokens else "")
-    script = norm_path(raw)
-    for prefix in ("$claude_project_dir/", "${claude_project_dir}/", "$aigent_root/", "${aigent_root}/", "./"):
-        if script.startswith(prefix):
-            script = script[len(prefix):]
-            break
-    else:
-        real_script = real_path(raw)
-        real_root = real_path(root)
-        if real_script.startswith(real_root + "/"):
-            script = real_script[len(real_root) + 1:]
-    return script.count("/") == 1
-
-def sweep_retired_hooks(settings, root):
+def sweep_retired_hooks(settings, retired_commands):
+    retired = {same_command(command) for command in retired_commands if isinstance(command, str)}
     hooks = settings.get("hooks") if isinstance(settings, dict) else None
     if not isinstance(hooks, dict):
         return settings
@@ -1434,15 +1429,14 @@ def sweep_retired_hooks(settings, root):
             remaining = []
             for hook in group["hooks"]:
                 command = hook.get("command", "") if isinstance(hook, dict) else ""
-                compound = isinstance(command, str) and (COMPOUND_COMMAND.search(command) or " -c " in command)
-                if compound and any(name in command.replace("\\", "/") for name in RETIRED_HOOK_IDENTITIES):
-                    print(f"  [merge] WARNING kept a compound command that calls a retired hook; remove the call by hand: {command}")
-                elif hook_identity(hook) in RETIRED_HOOK_IDENTITIES:
-                    if is_installed_copy(command, root):
-                        print(f"  [merge] retired {command}")
-                        continue
+                if isinstance(command, str) and command and same_command(command) in retired:
+                    print(f"  [merge] retired {command}")
+                    continue
+                if isinstance(command, str) and any(name in same_command(command).replace("\\", "/") for name in RETIRED_HOOK_IDENTITIES):
+                    if COMPOUND_COMMAND.search(command) or " -c " in command:
+                        print(f"  [merge] WARNING kept a compound command that calls a retired hook; remove the call by hand: {command}")
                     else:
-                        print(f"  [merge] WARNING kept {command}: it has a retired hook's name but is not this install's copy. If it is yours, leave it; if it is an old install's, remove this hook from settings.json by hand")
+                        print(f"  [merge] WARNING kept {command}: it has a retired hook's name but is not a command this installer wrote for this install. If it is yours, leave it; if it is an old install's, remove this hook from settings.json by hand")
                 remaining.append(hook)
             if remaining:
                 kept.append({**group, "hooks": remaining})
@@ -1502,20 +1496,19 @@ def merge(old, new, path=()):
     return old
 
 with open(out_path, "w", encoding="utf-8") as fh:
-    # The settings file is <root>/.claude/settings.json.
-    root = os.path.dirname(os.path.dirname(os.path.abspath(base_path)))
-    json.dump(sweep_retired_hooks(merge(base, addition), root), fh, indent=2)
+    json.dump(sweep_retired_hooks(merge(base, addition), retired_commands), fh, indent=2)
     fh.write("\n")
 PY
-    if python3 "$AIGENT_TMP/merge-settings.py" "$SETTINGS_DST" "$RENDERED_TMPL" "$MERGED" 2>/dev/null; then
+    if python3 "$AIGENT_TMP/merge-settings.py" "$SETTINGS_DST" "$RENDERED_TMPL" "$MERGED" "$RETIRED_RENDERED" 2>/dev/null; then
       MERGE_OK=1
     fi
   elif command -v node >/dev/null 2>&1; then
     cat > "$AIGENT_TMP/merge-settings.cjs" <<'JS'
 const fs = require('fs');
-const [basePath, addPath, outPath] = process.argv.slice(2);
+const [basePath, addPath, outPath, retiredPath] = process.argv.slice(2);
 const base = JSON.parse(fs.readFileSync(basePath, 'utf8'));
 const addition = JSON.parse(fs.readFileSync(addPath, 'utf8'));
+const retiredCommands = JSON.parse(fs.readFileSync(retiredPath, 'utf8')).retired_hook_commands;
 const managed = new Set(['env.AIGENT_ROOT', 'env.AIGENT_VAULT']);
 const normalize = value => Array.isArray(value)
   ? value.map(normalize)
@@ -1609,49 +1602,20 @@ const hookIdentity = hook => {
 // behaviorally identical. An empty identity never matches anything, so
 // ambiguous (e.g. commandless) hooks are never deduped against each other.
 // Retired framework hooks: the same list and rule as RETIRED_HOOK_IDENTITIES and
-// sweep_retired_hooks in the python merger above.
+// sweep_retired_hooks in the python merger above, which also carries the rationale and limits.
 const RETIRED_HOOK_IDENTITIES = new Set([
   'daemons/caddy.sh',
   'daemons/caddy-detect-new-skill.sh',
+  'daemons/ctx-refresh-sensor.mjs',
+  'hooks/suggest-compact.sh',
+  'daemons/discipline-check.mjs',
+  'daemons/gateguard.mjs',
 ]);
 const COMPOUND_COMMAND = /&&|\|\||[;|&\n`]|\$\(/;
-const normPath = value => {
-  const slashed = value.replace(/\\/g, '/').replace(/\/+$/, '');
-  const match = slashed.match(/^\/([A-Za-z])(\/.*)?$/);
-  return (match ? `${match[1]}:${match[2] || ''}` : slashed).toLowerCase();
-};
-// Canonical spelling of an absolute path: see real_path in the python merger above.
-const realPath = value => {
-  let v = value.replace(/\\/g, '/');
-  if (process.platform === 'win32') {
-    const m = v.match(/^\/([A-Za-z])(\/.*)?$/);
-    if (m) v = `${m[1]}:${m[2] || '/'}`;
-  }
-  if (!(v.startsWith('/') || /^[A-Za-z]:\//.test(v))) return normPath(v);
-  const path = require('path');
-  let head = path.dirname(v.replace(/\/+$/, ''));
-  const tail = [path.basename(v.replace(/\/+$/, ''))];
-  while (!fs.existsSync(head) && path.dirname(head) !== head) {
-    tail.unshift(path.basename(head));
-    head = path.dirname(head);
-  }
-  return normPath([fs.realpathSync.native(head), ...tail].join('/'));
-};
-const isInstalledCopy = (command, root) => {
-  const tokens = tokenize(command);
-  const raw = tokens.slice(1).find(isPathLike) ?? tokens[0] ?? '';
-  let script = normPath(raw);
-  const variable = ['$claude_project_dir/', '${claude_project_dir}/', '$aigent_root/', '${aigent_root}/', './']
-    .find(prefix => script.startsWith(prefix));
-  if (variable) script = script.slice(variable.length);
-  else {
-    const realScript = realPath(raw);
-    const realRoot = realPath(root);
-    if (realScript.startsWith(`${realRoot}/`)) script = realScript.slice(realRoot.length + 1);
-  }
-  return script.split('/').length === 2;
-};
-const sweepRetiredHooks = (settings, root) => {
+const sameCommand = value => (process.platform === 'win32' ? value.replace(/\\/g, '/').toLowerCase() : value);
+const sweepRetiredHooks = (settings, retiredCommands) => {
+  const retired = new Set((Array.isArray(retiredCommands) ? retiredCommands : [])
+    .filter(command => typeof command === 'string').map(sameCommand));
   const hooks = settings && settings.hooks;
   if (!hooks || typeof hooks !== 'object' || Array.isArray(hooks)) return settings;
   for (const event of Object.keys(hooks)) {
@@ -1662,15 +1626,15 @@ const sweepRetiredHooks = (settings, root) => {
       const remaining = [];
       for (const hook of group.hooks) {
         const command = hook && typeof hook === 'object' && typeof hook.command === 'string' ? hook.command : '';
-        const compound = COMPOUND_COMMAND.test(command) || command.includes(' -c ');
-        if (compound && [...RETIRED_HOOK_IDENTITIES].some(name => command.replace(/\\/g, '/').includes(name))) {
-          console.log(`  [merge] WARNING kept a compound command that calls a retired hook; remove the call by hand: ${command}`);
-        } else if (RETIRED_HOOK_IDENTITIES.has(hookIdentity(hook))) {
-          if (isInstalledCopy(command, root)) {
-            console.log(`  [merge] retired ${command}`);
-            continue;
+        if (command && retired.has(sameCommand(command))) {
+          console.log(`  [merge] retired ${command}`);
+          continue;
+        }
+        if ([...RETIRED_HOOK_IDENTITIES].some(name => sameCommand(command).replace(/\\/g, '/').includes(name))) {
+          if (COMPOUND_COMMAND.test(command) || command.includes(' -c ')) {
+            console.log(`  [merge] WARNING kept a compound command that calls a retired hook; remove the call by hand: ${command}`);
           } else {
-            console.log(`  [merge] WARNING kept ${command}: it has a retired hook's name but is not this install's copy. If it is yours, leave it; if it is an old install's, remove this hook from settings.json by hand`);
+            console.log(`  [merge] WARNING kept ${command}: it has a retired hook's name but is not a command this installer wrote for this install. If it is yours, leave it; if it is an old install's, remove this hook from settings.json by hand`);
           }
         }
         remaining.push(hook);
@@ -1730,11 +1694,9 @@ function merge(oldValue, newValue, path = []) {
   }
   return oldValue;
 }
-// The settings file is <root>/.claude/settings.json.
-const root = require('path').dirname(require('path').dirname(require('path').resolve(basePath)));
-fs.writeFileSync(outPath, JSON.stringify(sweepRetiredHooks(merge(base, addition), root), null, 2) + '\n');
+fs.writeFileSync(outPath, JSON.stringify(sweepRetiredHooks(merge(base, addition), retiredCommands), null, 2) + '\n');
 JS
-    if node "$AIGENT_TMP/merge-settings.cjs" "$SETTINGS_DST" "$RENDERED_TMPL" "$MERGED" 2>/dev/null; then
+    if node "$AIGENT_TMP/merge-settings.cjs" "$SETTINGS_DST" "$RENDERED_TMPL" "$MERGED" "$RETIRED_RENDERED" 2>/dev/null; then
       MERGE_OK=1
     fi
   fi

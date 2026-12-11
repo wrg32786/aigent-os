@@ -14,7 +14,7 @@ version: "0.4"
 
 ## Why somatic
 
-The AIgent already has anatomy: a kernel (system docs 00–15, this one included), memory (the `memory/` directory), hooks (Caddy), and skills. What was missing was **body state** — a unified read of operational pressure across all five dimensions at once.
+The AIgent already has anatomy: a kernel (system docs 00 to 15, this one included), memory (the `memory/` directory), hooks, and skills. What was missing was **body state**: a unified read of operational pressure across all five dimensions at once.
 
 Without body state, "how am I doing?" is vibes. With body state, it's thresholds. The difference is whether instincts are informed or guessed.
 
@@ -26,17 +26,17 @@ Body state does not add new data. Every field it reports already lives somewhere
 |----------|--------------|-------------------|
 | **Context** | Tool call count + token usage estimate | High/critical = capsule now |
 | **Memory** | `MEMORY_CANDIDATES.md` staged count | >10 staged = run /digest |
-| **Decision** | `DECISION_LOG` vs `DECISION_OUTCOMES` (30/60/90d) | Overdue reviews surface in /open |
+| **Decision** | `DECISION_LOG` vs `DECISION_OUTCOMES` (30/60/90d) | Overdue reviews surface in /body-check |
 | **Token** | `usage_log.md` latest vs trailing-5 average | High = route cheaper, defer haiku work |
-| **Attention** | /open attention reconciliation result | True = drift active, reanchor first |
+| **Attention** | /reconcile result | True = drift active, reanchor first |
 
-Each pressure has a measurable signal. Each has a threshold that triggers a recommended reflex. The reflexes are: `digest`, `capsule`, `compact`, `close`, `sweep`, `none`.
+Each pressure has a measurable signal. Each has a threshold that triggers a recommended reflex. The reflexes are: `digest`, `capsule`, `compact`, `sweep`, `none`.
 
 ## Lazy compute, not polling
 
 Body state is computed **on demand** by `/body-check`. It is not maintained by a daemon, not written on a cron, not polled between turns.
 
-The AIgent is session-bounded. A daemon that polls between sessions would run against nothing. The signals it would read already have their own custodians (Hestia sweeps every 7 days; /open reads ACTIVE_PRIORITIES on boot). Body state is the intersection layer — it reads those signals and surfaces a composite at a moment the principal actually needs it.
+The AIgent is session-bounded. A daemon that polls between sessions would run against nothing. The signals it would read already have their own custodians (Hestia sweeps every 7 days; the /resume boot re-reads ACTIVE_PRIORITIES). Body state is the intersection layer: it reads those signals and surfaces a composite at a moment the principal actually needs it.
 
 > [!info] Rule
 > NEVER schedule BODY_STATE.json writes. Only `/body-check` may write to `state`. Reads are always free.
@@ -71,9 +71,9 @@ Fields cannot be added to `state` without a corresponding `_schema` entry and a 
 
 Two speeds of memory work:
 
-**Hot-path (write-time):** During a session, when something worth remembering surfaces — a decision, a preference, a "from now on" — write it to `MEMORY_CANDIDATES.md` immediately. This write is **free and uncurated**. No friction. Caddy can suggest it. Auto-capture can append it. The principal can dictate it in one line.
+**Hot-path (write-time):** During a session, when something worth remembering surfaces (a decision, a preference, a "from now on"), write it to `MEMORY_CANDIDATES.md` immediately. This write is **free and uncurated**. `daemons/memory-capture.sh` stages trigger phrases from the operator's prompts, and the principal can dictate one in a line.
 
-**Background (digest-time):** Curation happens at `/digest`, not at write-time. `/digest` is when the principal reviews staged candidates and decides: promote / skip / supersede. This is deliberate and infrequent (at /close, on Hestia's 7-day cadence, or when backlog > 10).
+**Background (digest-time):** Curation happens at `/digest`, not at write-time. `/digest` is when the principal reviews staged candidates and decides: promote / skip / supersede. This is deliberate and infrequent (when /body-check flags a backlog over 10, or on Hestia's 7-day cadence).
 
 > [!danger] Anti-pattern
 > Do NOT second-guess whether a candidate is worth writing at capture time. That is curation pressure applied at the wrong moment. Write first, curate at /digest.

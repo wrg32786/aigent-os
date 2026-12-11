@@ -32,7 +32,7 @@ try:
     if state.get("context_pressure") in ("high", "critical"):
         alerts.append(f"context_pressure={state['context_pressure']} — consider /context-capsule")
     if state.get("token_pressure") == "high":
-        alerts.append("token_pressure=high — route aggressively to haiku")
+        alerts.append("token_pressure=high: finish the step and capsule at the next stopping point")
     reflex = state.get("recommended_reflex", "none")
     if reflex != "none":
         alerts.append(f"recommended_reflex={inert(reflex, 160)}")

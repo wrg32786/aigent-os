@@ -97,7 +97,6 @@ Auto-Refresh is what keeps a long-lived agent going. The rest of aigent-OS is ab
 | Nine named specialist agents | A builder, a read-only scout, a researcher, a design spec writer, a memory architect, a critic, a vault custodian, an architecture reviewer and a prompt writer, each with a fixed model tier and tool set ([roster](vault/agents/Pantheon.md)). A hook checks the `model` argument of an `Agent` call that names one of them against its declared tier ([details](docs/model-routing-enforcement.md)). | On by default (warns); block is opt-in with `AIGENT_MODEL_GUARD=enforce` |
 | C2 temporal supersession | A note can carry a validity window. Once it ends, search ranks the note below current ones instead of deleting it ([details](docs/temporal-fact-ledger.md)). | On by default for notes with a validity line; in v1.1.0-rc.1 |
 | Hindsight and Jev memory bridge | Explicit retain, recall, reflect and ranking against providers you configure, with every result checked against a local source ([details](docs/memory-bridge.md)) | Opt-in; shipped since v1.1.0, not verified against the live services |
-| Gateguard | The first edit of each file in a session waits until the agent names what depends on it, what the change affects and the instruction it is following | Opt-in with `AIGENT_GATEGUARD=enforce` |
 | Codex adapter | Routes one bounded, mechanical task type to `codex exec` and writes a diff for review; never commits or pushes ([details](docs/codex-adapter.md)) | Opt-in when you invoke it; one task type |
 | fleet-band and fleet-delivery mods | A status line above the prompt, and delivery of messages and scheduled job results into an idle session, once each ([mods](plugins/README.md)) | Opt-in pilot (fleet-delivery runs on one seat); ships in v1.2.0 (fleet-delivery 0.4.x). Delivery needs a message room and a job-results source that are not in this public repo yet |
 | Agent teams ("crews") | [Guidance](vault/concepts/Orchestration%20Lanes.md) on when to run a standing team, a one-shot fan-out or a solo agent | Guidance only; no code |
@@ -378,7 +377,7 @@ system/                            The 16-document operating kernel (00_identity
 vault/                             Persistent memory and knowledge graph (markdown, Obsidian-native)
 vault/agents/                      Instrument roster: 9 named sub-agents
 skills/                            Claude Code slash-command skills (60+ source templates)
-hooks/                             Automation hook scripts (session summary, token tracking, compact nudge)
+hooks/                             Automation hook scripts (session summary, token tracking)
 daemons/                           Background helpers (Auto-Refresh transport, prompt context, semantic search, runtime state)
 docs/                              Setup guides, doctrine references, architecture roadmaps
 memory/                            Ledger templates (SKILL_LEDGER, SKILL_GAPS, SKILL_CHAINS, facts/)
@@ -564,7 +563,7 @@ If you're building an agent framework for end-users to consume, you probably wan
 
 **16 system documents** (`00_identity` → `15_somatic_layer`) are a complete operating manual: how the AI thinks, decides, delegates, remembers, and manages time. Not prompts; a kernel. Full index: [`system/`](system).
 
-**Hooks are the nervous system**: shell/Node scripts on Claude Code's session events (`SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `Stop`, `PreCompact`, `SessionEnd`). Auto-capture, session summaries, token tracking, compact nudges, the model-tier guard above, and the [zero-leak flush legs](docs/zero-leak-flush.md) that keep the capsule at most one turn stale across crashes, clears, and compaction all live here.
+**Hooks are the nervous system**: shell/Node scripts on Claude Code's session events (`SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `Stop`, `PreCompact`, `SessionEnd`). Auto-capture, session summaries, token tracking, the model-tier guard above, a guard that refuses a recursive removal of a folder a plugin registry or settings file still names, and the [zero-leak flush legs](docs/zero-leak-flush.md) that keep the capsule at most one turn stale across crashes, clears, and compaction all live here.
 
 **Semantic search** runs locally (`all-MiniLM-L6-v2`, no API calls, no data leaves your device): `node daemons/semantic-search/search-vault.js "what did we decide about pricing"` searches your vault by meaning, not keywords.
 
@@ -583,7 +582,7 @@ If you're building an agent framework for end-users to consume, you probably wan
 
 > **Testing isolation:** scripting `claude` child sessions inside your vault directory means their Stop autosaves write *real* capsules into your *real* vault. Point automated children at a scratch root via `AIGENT_ROOT`.
 
-**Measurement layer.** Most agent frameworks let the AI talk; almost none measure how often it's confidently wrong. `HONESTY_LEDGER.md`, `TRUST_DECAY.md`, and `FAILURE_MODES.md` are paired ledgers (a claim captured, then resolved later as held/drifted/reversed) plus drift detection at `resume` (decision aging, attention reconciliation vs. `ACTIVE_PRIORITIES.md`). The credible claim: the framework measures its own AI's calibration over time, not just its output. A `Stop` hook closes the loop by noticing when a turn made confident claims that no ledger recorded, so the ledgers fill from real work instead of waiting to be remembered: [Closing the Measurement Loop](docs/closing-the-measurement-loop.md). Full doctrine: [`vault/concepts/Cost of Confidence.md`](vault/concepts/Cost%20of%20Confidence.md).
+**Measurement layer.** Most agent frameworks let the AI talk; almost none measure how often it's confidently wrong. `HONESTY_LEDGER.md`, `TRUST_DECAY.md`, and `FAILURE_MODES.md` are paired ledgers (a claim captured, then resolved later as held/drifted/reversed) plus drift detection at `resume` (decision aging, attention reconciliation vs. `ACTIVE_PRIORITIES.md`). The credible claim: the framework measures its own AI's calibration over time, not just its output. Full doctrine: [`vault/concepts/Cost of Confidence.md`](vault/concepts/Cost%20of%20Confidence.md).
 
 **Native skill matching.** Claude Code reads every installed skill's `description` and invokes the one that fits the task. aigent-OS keeps those descriptions short and trigger-led so they all fit the listing budget. (Caddy, the keyword hook that did this before Claude Code could, was retired on 2026-11-05: on a Windows host it took 13 to 22 seconds a prompt and was cancelled on nearly every one.) The `UserPromptSubmit` hook that remains, `daemons/prompt-context.sh`, prints the current time and stages memory captures in the background.
 

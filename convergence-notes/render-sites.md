@@ -130,10 +130,6 @@ remain residue in this round and were not re-engineered.
 
 | ID | Site | Source → sink |
 |---|---|---|
-| JS-D01 | `daemons/discipline-check.mjs:67-74,121-132` | Stop-hook assistant text → confident-verb count (content is not echoed) → one model-facing discipline advisory. |
-| JS-D02 | `daemons/gateguard.mjs:108-118,186-191` | PreToolUse Edit `file_path` → `inert()` path in the Edit fact checklist → `permissionDecisionReason`. |
-| JS-D03 | `daemons/gateguard.mjs:121-131,186-191` | PreToolUse Write `file_path` → `inert()` path in the Write fact checklist → `permissionDecisionReason`. |
-| JS-D04 | `daemons/gateguard.mjs:57-73,134-152,195-202` | Bash command shape → a fixed destructive-command or first-command checklist → `permissionDecisionReason`; the raw command is only classified/keyed and is not rendered. |
 | JS-D05 | `daemons/memory-budget-guard.mjs:44-64,90-97`; `daemons/memory-hygiene/budget.mjs:89-106` | Proposed Write/Edit content plus current governed memory file → constrained basename and numeric size verdict → consolidation denial procedure. |
 | JS-D06 | `daemons/model-tier-guard.mjs:49-63,72-87,89-97` | Agent-definition `name`/`model` frontmatter plus requested model → quoted, bounded mismatch advisory or block reason. |
 | JS-D07 | `daemons/nightly-alerts.mjs:31-72,85-100,215-235`; `daemons/sessionstart-reinject.mjs:99-106` | Active nightly-alert ledger events/read errors → quoted code, summary, evidence, and file → immediate delivery and SessionStart alert lines. |
@@ -180,7 +176,6 @@ S9,269,364` | Candidate backlog or injection-guard exit code → fixed/numeric c
 | SH-D11 | `daemons/somatic/reflex-digest.sh:5-8` | Count of staged `MEMORY_CANDIDATES.md` rows → numeric `/digest` instruction. |
 | SH-D12 | `daemons/somatic/reflex-sweep.sh:5-10` | `HESTIA_SWEEP_LOG.md` presence/latest constrained date → fixed or numeric `/sweep-now` instruction. |
 | SH-D13 | `hooks/security-scan.sh:10-48` | PostToolUse response and tool name → known-pattern severity/count plus constrained tool token → model-facing untrusted-data warning; matched content is not echoed. |
-| SH-D14 | `hooks/suggest-compact.sh:5-17` | Session id-derived counter and threshold → numeric `/clear` efficiency suggestion. |
 | SH-D15 | `hooks/session-end-check.sh:1-5` | Session-end event → fixed `/context-capsule` reminder. |
 | SH-D16 | `daemons/codex-adapter.sh:48-55,82-85,107-122` | Operator CLI task argument → reason-gated intentional raw multiline value → Codex `exec` prompt (also recorded in the private run log). |
 | SH-D17 | `install.sh:407-451` | Repository `CLAUDE.md` → reason-gated raw managed block → installed `CLAUDE.md` procedure. |
@@ -204,7 +199,7 @@ S9,269,364` | Candidate backlog or injection-guard exit code → fixed/numeric c
 | SH-P02 | `daemons/memory-capture.sh:32-64,104-121,238-312` | User prompt memory-authoring match → quoted/bounded `MEMORY_CANDIDATES.md` row → digest and SH-D11; rows remain `unscanned` until the injection guard promotes them. |
 | SH-P03 | `hooks/auto-capture.sh:14-41` | JS-P05 quoted capture line → today’s `vault/daily/*.md` `Session Captures` section → SH-P04. |
 | SH-P04 | `hooks/session-capture-summary.sh:40-155` | Intentional multiline daily capture section → parsed quoted cells, bounded tool/file sample → persisted single-line daily-note summary used by later memory orientation/reconciliation. |
-| SH-P05 | `hooks/log-token-usage.sh:12-18,20-86,90-111` | Session transcript usage/model/timestamps → derived numeric row in `vault/memory/usage_log.md` → `/open` and `/close` context/cost procedures. |
+| SH-P05 | `hooks/log-token-usage.mjs` (run by `hooks/log-token-usage.sh`) | Session and sub-agent transcript usage/model/timestamps → one derived numeric row per session in `<memory root>/usage_log.md`; unpriced model names are reduced to `[A-Za-z0-9._:-]` → `/body-check` token pressure. |
 | SH-P06 | `daemons/sync-usage.sh:16-49` | Most-recent transcript token totals and bounded session basename → `memory/usage_log.md` → `/open` and `/close` context/cost procedures. |
 | SH-P07 | `daemons/caddy.sh:15,27,98,115,234`; `daemons/consciousness-boot.sh:10,23,60`; `daemons/memory-capture.sh:15,26-34,337-357`; `daemons/skill-router.sh:13,30`; `hooks/session-capture-summary.sh:10,144` | Shell/Python child failures and scan details → `.daemon-errors.log` → reason-gated recent-error acquisition and inert rendering in SH-D24. |
 

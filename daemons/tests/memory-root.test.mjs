@@ -459,7 +459,6 @@ test('W5b: driven against a declared root, every hook writes into it and the dea
       ['userpromptsubmit-journal.mjs', { session_id: 'sid-w5', prompt: 'hello from the witness', cwd: fx.root }],
       ['sessionstart-reinject.mjs', { session_id: 'sid-w5', source: 'startup', cwd: fx.root }],
       ['sessionend-flush.mjs', { session_id: 'sid-w5', reason: 'other', cwd: fx.root }],
-      ['gateguard.mjs', { session_id: 'sid-w5', tool_name: 'Bash', tool_input: { command: 'echo hi' }, cwd: fx.root }],
       ['precompact-flush.mjs', { session_id: 'sid-w5', trigger: 'manual', cwd: fx.root }],
     ];
     for (const [script, payload] of runs) {

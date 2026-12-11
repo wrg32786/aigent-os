@@ -1,8 +1,9 @@
 #!/bin/bash
 # sync-usage.sh — local session usage logger for aigent-OS.
 #
-# Appends the most recent Claude Code session's token usage to memory/usage_log.md
-# so /open and /close have a local signal for context/cost awareness.
+# Prints the most recent Claude Code session's token usage, so /close has a local
+# signal for context and cost. It writes no file: the usage ledger has one writer,
+# hooks/log-token-usage.mjs on SessionEnd, which holds the ledger's lock.
 #
 # Fully self-contained: NO network calls, NO API keys, NO external services.
 # Designed to NEVER fail its caller — exits 0 on any error so /close is never blocked.
@@ -53,9 +54,7 @@ if command -v node >/dev/null 2>&1; then
         return JSON.stringify(text);
       };
       const line="- "+new Date().toISOString()+" | session "+inert(sid)+" | in "+inTok+" | out "+outTok+"\n";
-      fs.mkdirSync(path.dirname(process.argv[2]),{recursive:true});
-      if(!fs.existsSync(process.argv[2])) fs.writeFileSync(process.argv[2],"# Usage Log\n\nLocal token-usage history (one line per /close). No data leaves this machine.\n\n");
-      fs.appendFileSync(process.argv[2],line);
+      process.stdout.write(line);
     }catch(e){}
   ' "$LATEST" "$LOG" 2>/dev/null
 fi

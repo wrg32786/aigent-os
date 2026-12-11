@@ -9,7 +9,7 @@ aliases:
 
 # Token Usage Log
 
-Running log of per-session token spend. Updated automatically on session end by `hooks/log-token-usage.sh`.
+One row per Claude Code session, sub-agents included, rewritten whenever that session ends again. Cost is an estimate at API rates; a model with no price in `hooks/log-token-usage.mjs` is listed as unpriced. Written by `hooks/log-token-usage.sh`.
 
-| Date | Duration | Input | Output | Cache Read | Calls | Est. Cost |
-|------|----------|-------|--------|------------|-------|-----------|
+| Date | Session | Duration | Input | Output | Cache Read | Cache Write | Calls | Est. Cost |
+|------|---------|----------|-------|--------|------------|-------------|-------|-----------|

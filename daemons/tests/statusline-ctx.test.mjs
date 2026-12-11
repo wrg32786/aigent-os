@@ -1,7 +1,7 @@
 // statusline-ctx.test.mjs — the statusline context-percentage writer.
 //
 // Proves the WRITER half of the ctx-refresh contract that
-// ctx-refresh-sensor.mjs reads: a statusline payload on stdin produces
+// its readers use: a statusline payload on stdin produces
 // ~/.claude/ctx-refresh/<session_id>.json with a numeric used_percentage
 // (atomic — no .tmp stray left behind), a malformed or hostile payload
 // produces nothing (never a path escape, never torn JSON), display

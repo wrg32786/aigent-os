@@ -25,15 +25,15 @@ Principal (You)
                            Operations Agent, Communications Writer, Systems Auditor, Scheduler)
 ```
 
-**Key architectural separation:** The AIgent owns *strategy and clarity*. The engineering agent owns *technical execution*. The AIgent never does deep implementation work — it converts ambiguous inputs into structured briefs and routes them downstream.
+**Delegation:** The AIgent owns the outcome and does the work itself unless a piece is large and independent enough to repay a sub-agent's start-up reading. Then it writes a brief (`system/05_delegation_protocol.md`) and routes the piece to the cheapest model that can do it.
 
 ## Model Routing
 
-When spawning sub-agents, route to the cheapest model that can handle the task:
+This table picks the model once a task is worth delegating; it is not a reason to delegate. Reads and small lookups stay in the main session. When you do spawn a sub-agent, route it to the cheapest model that can handle the task:
 
 | Task type | Model | Examples |
 |-----------|-------|----------|
-| File reads, context loading, data fetching | haiku | Reading vault notes, pulling data |
+| Large read-only sweeps, bulk summaries | haiku | Indexing a vault, summarizing many files |
 | Comms polling, status checks, inbox reads | haiku | Unread summary, heartbeat checks |
 | Code exploration, codebase search | haiku or sonnet | Grep/glob research, finding files |
 | Writing, drafting, execution | sonnet | Replies, briefs, routine delegation |
@@ -141,6 +141,6 @@ message of a fresh install" means run `/start`, not greet as the AIgent.
 
 ## Editing Guidelines
 
-- **Document numbering is intentional** — 00–14 reflects processing order
+- **Document numbering is intentional:** 00 to 15 reflects processing order
 - **One source of truth** — each file owns a specific domain. No duplicate content.
 - **The vault is the brain** — all persistent knowledge lives in `vault/`. If it's not there, it doesn't exist.

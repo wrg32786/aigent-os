@@ -14,11 +14,11 @@ How to write rules, skill descriptions and index entries, and where a learned ru
 When adding rules to `CLAUDE.md`, system docs, or vault concept notes, follow these principles. This section exists so the AI can maintain quality as the framework grows.
 
 **Core Principles (Always Apply):**
-1. **Use absolute directives** — Start rules with "NEVER" or "ALWAYS"
+1. **Say when the rule applies, and why.** Give the condition, the action and the reason at normal volume. Keep "never" for the few hard limits, each with its reason; capitals and "ALWAYS" make the model apply a rule where it does not fit.
 2. **Lead with why** — Explain the problem before the solution (1–3 bullets max)
 3. **Be concrete** — Include actual commands, paths, or code
 4. **Minimize examples** — One clear point per code block
-5. **Bullets over paragraphs** — Keep explanations scannable
+5. **Prose for behavior, bullets for lists.** Keep a rule and its reason in one sentence; use bullets for lists of separate items.
 
 **Optional Enhancements (Use Strategically):**
 - ❌/✅ examples — Only when the antipattern is subtle
@@ -34,7 +34,7 @@ When adding rules to `CLAUDE.md`, system docs, or vault concept notes, follow th
 **Obsidian Conventions (vault content only):**
 - Every vault note has YAML frontmatter (title, tags, created)
 - Use `[[wikilinks]]` for cross-references, not plain text references
-- Use `> [!abstract]`, `> [!danger]`, `> [!info]` callouts for emphasis
+- Use `> [!abstract]` and `> [!info]` callouts for a note's summary or source; keep `> [!danger]` for real hazards such as data loss or secrets
 - New rules in `vault/concepts/` should backlink to related notes — the graph is the knowledge
 
 See [[Self-Improving CLAUDE.md]] in the vault for the full rationale.
@@ -48,7 +48,7 @@ Claude Code matches skills natively: every session gets each installed skill's n
 2. Keep it short: about 200 characters. Long descriptions are what push other skills out of the listing.
 3. Test: in a new session, give a prompt that should match and confirm the skill is invoked.
 
-**Skill auto-invoke rule:** when a task matches an available skill's description, invoke that skill with the Skill tool before generating any other response. Skip it only when the match is clearly false.
+**Skill use:** when a task matches an available skill's description, use that skill; skip it when the match is false.
 
 ## Import Wiring Protocol
 

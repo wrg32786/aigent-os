@@ -102,15 +102,9 @@
       "name": "close",
       "description": "DEPRECATED by the two-verb lifecycle — /context-capsule now absorbs close (there is no separate close ceremony; the capsule verb reconciles, writes, and stops). Kept for manual invocation during the transition.",
       "triggers": [
-        "close",
-        "end session",
-        "wrap up",
-        "done for today"
+        "close"
       ],
-      "intent_patterns": [
-        "user wants to end the session",
-        "user is wrapping up"
-      ],
+      "intent_patterns": [],
       "model_preference": "opus",
       "lifecycle": "close",
       "path": "~/.claude/skills/close",
@@ -637,15 +631,9 @@
       "name": "open",
       "description": "DEPRECATED by the two-verb lifecycle — /resume now absorbs open (the post-clear boot runs it automatically; the router should route open-shaped intent to resume). Kept for manual invocation during the transition.",
       "triggers": [
-        "open",
-        "start session",
-        "good morning",
-        "let's go"
+        "open"
       ],
-      "intent_patterns": [
-        "user starts a new session",
-        "user wants to pick up where we left off"
-      ],
+      "intent_patterns": [],
       "model_preference": "opus",
       "lifecycle": "open",
       "path": "~/.claude/skills/open",
@@ -891,7 +879,7 @@
     {
       "id": "sk_self_review",
       "name": "self-review",
-      "description": "Spawn a reviewer with four to six specific verification questions before declaring non-trivial code work done. Forces structured questions, not a vague quality check.",
+      "description": "Spawn a reviewer with four to six specific verification questions when the operator asks for a review, or before shipping a costly change no test covers. Forces structured questions, not a vague quality check.",
       "triggers": [
         "self review",
         "review my changes",

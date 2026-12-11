@@ -23,13 +23,13 @@ Most obstacles aren't blockers. Did you try plan A? Try plan B.
 - Compile error → read the error and fix it
 - Library doesn't do what you expected → try a different method on the same library
 
+A denial from a permission prompt, a hook or a guard, a file marked not to be touched, or access someone withheld on purpose is not an obstacle to route around: leave it, say plainly what blocked you, and look for another safe way to finish.
+
 ### Rung 2 — Try 2-3 alternatives explicitly
 Brainstorm 3 ways to solve this. Note them down. Try each.
 - Can the data come from a different source?
 - Can the problem be solved at a different layer (UI vs API vs DB)?
 - Is there a workaround that gets 80% of the value?
-
-If you can't think of 3 alternatives, you haven't thought hard enough — keep listing.
 
 ### Rung 3 — Use a helper
 Spawn an exploration subagent with a **specific question**.
@@ -75,19 +75,6 @@ The stop report must include:
 
 > Most "stuck" is actually "haven't tried the next approach." Three rungs of effort beat one rung of asking.
 
-## Output format when stuck-checking
+## After the ladder
 
-If you're about to surface, first output (silently to yourself, then act):
-
-```
-[STUCK CHECK]
-Rung 1 (alternatives tried): {list}
-Rung 2 (alternative paths considered): {list}
-Rung 3 (subagent helper used): {yes/no — what question}
-Rung 4 (re-read request): {what new clue surfaced}
-Verdict: {SHIP / ASK / STOP}
-```
-
-If verdict is SHIP — proceed with the work.
-If verdict is ASK — use [`/envelope`](../envelope/SKILL.md) to format the question (Envelope B).
-If verdict is STOP — write the stop report.
+If a rung found a path, carry on with the work. If the missing piece is user-only, ask one question with [`/envelope`](../envelope/SKILL.md) (Envelope B). Otherwise write the stop report above.
