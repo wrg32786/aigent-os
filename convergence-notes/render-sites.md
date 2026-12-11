@@ -199,7 +199,7 @@ S9,269,364` | Candidate backlog or injection-guard exit code → fixed/numeric c
 | SH-P02 | `daemons/memory-capture.sh:32-64,104-121,238-312` | User prompt memory-authoring match → quoted/bounded `MEMORY_CANDIDATES.md` row → digest and SH-D11; rows remain `unscanned` until the injection guard promotes them. |
 | SH-P03 | `hooks/auto-capture.sh:14-41` | JS-P05 quoted capture line → today’s `vault/daily/*.md` `Session Captures` section → SH-P04. |
 | SH-P04 | `hooks/session-capture-summary.sh:40-155` | Intentional multiline daily capture section → parsed quoted cells, bounded tool/file sample → persisted single-line daily-note summary used by later memory orientation/reconciliation. |
-| SH-P05 | `hooks/log-token-usage.sh:12-18,20-86,90-111` | Session transcript usage/model/timestamps → derived numeric row in `vault/memory/usage_log.md` → `/open` and `/close` context/cost procedures. |
+| SH-P05 | `hooks/log-token-usage.mjs` (run by `hooks/log-token-usage.sh`) | Session and sub-agent transcript usage/model/timestamps → one derived numeric row per session in `<memory root>/usage_log.md`; unpriced model names are reduced to `[A-Za-z0-9._:-]` → `/body-check` token pressure. |
 | SH-P06 | `daemons/sync-usage.sh:16-49` | Most-recent transcript token totals and bounded session basename → `memory/usage_log.md` → `/open` and `/close` context/cost procedures. |
 | SH-P07 | `daemons/caddy.sh:15,27,98,115,234`; `daemons/consciousness-boot.sh:10,23,60`; `daemons/memory-capture.sh:15,26-34,337-357`; `daemons/skill-router.sh:13,30`; `hooks/session-capture-summary.sh:10,144` | Shell/Python child failures and scan details → `.daemon-errors.log` → reason-gated recent-error acquisition and inert rendering in SH-D24. |
 
