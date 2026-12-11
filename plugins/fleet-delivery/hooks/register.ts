@@ -1541,10 +1541,18 @@ export const INBOX_VERIFY =
   "ok=c.verify(null,Buffer.from(msg,'utf8'),k,Buffer.from(sig,'base64url'))}catch{}process.stdout.write(ok?'ok':'bad')})"
 
 export type InboxPin = { version: string; pub: string; fp: string; pinnedAt?: number }
+// A fingerprint: the first 16 bytes (128 bits) of SHA-256 over the raw public key, in eight groups of four.
+export const INBOX_FP = /^[0-9A-F]{4}(?:-[0-9A-F]{4}){7}$/
+const INBOX_SIGNED_MAX_AGE_MS = 7 * 24 * 60 * 60_000
+
+async function inboxHome($: $): Promise<string | null> {
+  const home = (await $.env.get('USERPROFILE')) || (await $.env.get('HOME'))
+  return home ? home.replace(/[\\/]+$/, '') : null
+}
 
 export async function inboxPinPath($: $): Promise<string | null> {
-  const home = (await $.env.get('USERPROFILE')) || (await $.env.get('HOME'))
-  return home ? `${home.replace(/[\\/]+$/, '')}/.aigent/inbox-pin.json` : null
+  const home = await inboxHome($)
+  return home ? `${home}/.aigent/inbox-pin.json` : null
 }
 
 // The pin of one inbox, or null: one user-level file, keyed by slug, read by every seat.
@@ -1553,12 +1561,54 @@ export async function inboxPin($: $, slug: string): Promise<InboxPin | null> {
   if (!path) return null
   try {
     const pin = JSON.parse(await $.fs.read(path))?.[slug]
-    return isRecord(pin) && typeof pin.version === 'string' && typeof pin.pub === 'string' && typeof pin.fp === 'string'
+    return isRecord(pin) && typeof pin.version === 'string' && typeof pin.pub === 'string' && typeof pin.fp === 'string' && INBOX_FP.test(pin.fp)
       ? { version: pin.version, pub: pin.pub, fp: pin.fp, pinnedAt: inboxNum(pin.pinnedAt) }
       : null
   } catch {
     return null
   }
+}
+
+// The pinned key as a start line, and a card in the inbox when the pin changed
+// since this machine last saw it (an agent can rewrite the pin file; this is how
+// the operator notices). Returns the line to log.
+export async function inboxPinNotice($: $, server: string, slug: string, seat: string): Promise<string> {
+  const pin = await inboxPin($, slug)
+  if (!pin) return 'AIgent Inbox has no pinned key: answers to cards that need your word count only when typed in chat'
+  const home = await inboxHome($)
+  const seenPath = home ? `${home}/.aigent/inbox-pin-seen-${slug}.json` : null
+  let seen = ''
+  let version = 0
+  try {
+    if (seenPath) {
+      const stat = await $.fs.stat(seenPath)
+      if (stat.kind === 'file') {
+        version = stat.version ?? -1
+        seen = String(JSON.parse(await $.fs.read(seenPath))?.fp ?? '')
+      }
+    }
+  } catch {}
+  if (seenPath && version >= 0 && seen !== pin.fp) {
+    const wrote = await $.fs.write(seenPath, JSON.stringify({ fp: pin.fp, at: await $.clock.now() }) + '\n', { ifVersion: version }).catch(() => undefined)
+    if (wrote?.isSet && seen) {
+      try {
+        await $.mcp.call(server, 'db_write', {
+          slug,
+          ops: [{
+            op: 'set', path: `decisions/aigent-inbox-pin-${pin.fp.slice(0, 9)}`,
+            data: {
+              rev: 1, status: 'open', kind: 'fleet', seat, waitingSince: await $.clock.now(),
+              q: `The inbox signing key changed to ${pin.fp}`,
+              ctx: `It was ${seen}. If you did not run /inbox-pin, someone rewrote the pin file on this machine.`,
+              yes: 'Nothing: this card only reports it.',
+              more: 'If you did not change it, run /inbox-pin again with a new passphrase, and do not sign until you have.',
+            },
+          }],
+        })
+      } catch {}
+    }
+  }
+  return `AIgent Inbox pinned key ${pin.fp} (page ${pin.version})`
 }
 
 // The page's live version, from get_artifact, or null.
@@ -1576,18 +1626,26 @@ export async function inboxLiveVersion($: $, server: string, slug: string): Prom
 // Signed only when every check holds: a signature from the pinned key, the
 // page still at the pinned version, and the signed card fields equal to the
 // decision as it stands (rev, question and Yes text are checked by inboxMismatch).
-export async function inboxProof($: $, server: string, slug: string, a: Record<string, unknown>, d: Record<string, unknown>): Promise<InboxProof> {
+export async function inboxProof($: $, server: string, slug: string, id: string, a: Record<string, unknown>, d: Record<string, unknown>): Promise<InboxProof> {
+  if (d.word !== true) return { signed: false, why: 'not a word card' }
   if (typeof a.sig !== 'string' || typeof a.fp !== 'string') return { signed: false, why: 'unsigned' }
-  if (name(a.seat) !== name(d.seat) || a.kind !== d.kind || (a.word === true) !== (d.word === true)) return { signed: false, why: 'card changed' }
-  if (d.word === true && !(typeof d.yes === 'string' && d.yes.trim())) return { signed: false, why: 'card has no Yes text' }
+  // The signature names its card: a signed answer copied onto another card is not that card's answer.
+  if (a.decision !== id) return { signed: false, why: 'answer for another card' }
+  if (name(a.seat) !== name(d.seat) || a.kind !== d.kind || a.word !== true) return { signed: false, why: 'card changed' }
+  if (!(typeof d.yes === 'string' && d.yes.trim())) return { signed: false, why: 'card has no Yes text' }
+  if (!((await $.clock.now()) - inboxNum(a.at) <= INBOX_SIGNED_MAX_AGE_MS)) return { signed: false, why: 'answer older than a week' }
   const pin = await inboxPin($, slug)
   if (!pin) return { signed: false, why: 'no pinned key' }
   if (a.fp !== pin.fp) return { signed: false, why: 'not the pinned key' }
-  if ((await inboxLiveVersion($, server, slug)) !== pin.version) return { signed: false, why: 'inbox page changed since the pin' }
+  const live = await inboxLiveVersion($, server, slug)
+  if (!live) return { signed: false, why: 'page version unreadable' }
+  if (live !== pin.version) return { signed: false, why: 'inbox page changed since the pin' }
   try {
+    const home = await inboxHome($)
     const ran = await $.process.run(['node', '-e', INBOX_VERIFY], {
       stdin: JSON.stringify({ pub: pin.pub, msg: inboxSignedText(slug, a), sig: a.sig }),
       timeoutMs: 20_000,
+      ...(home ? { cwd: home } : {}),
     })
     return ran.exitCode === 0 && ran.stdout.trim() === 'ok' ? { signed: true, fp: pin.fp } : { signed: false, why: 'bad signature' }
   } catch {
@@ -1639,6 +1697,7 @@ async function loadAnswer($: $, id: string, rev: number, at: number, seat: strin
   if (!d.exists || !d.data) return { error: 'error:inbox-no-decision' }
   const why = inboxMismatch(d.data, a.data, seat)
   if (why) return { error: `error:inbox-${why}` }
+  const proof = await inboxProof($, config.inboxServer, config.inboxSlug, id, a.data, d.data)
   if (!mine) {
     const wrote = jsonLines(await inboxCall($, 'db_write', {
       ops: [{ op: 'update', path: `answers/${id}`, ifVersion: a.version, data: { seen: true, pickedUpBy: seat, pickedUpAt: await $.clock.now() } }],
@@ -1647,7 +1706,7 @@ async function loadAnswer($: $, id: string, rev: number, at: number, seat: strin
     const results = first && Array.isArray(first.results) ? first.results : []
     if (!(isRecord(results[0]) && typeof results[0].version === 'number')) return { error: 'deferred:inbox-pickup' }
   }
-  return { text: inboxText(id, d.data, a.data, await inboxProof($, config.inboxServer, config.inboxSlug, a.data, d.data)) }
+  return { text: inboxText(id, d.data, a.data, proof) }
 }
 
 // A proven non-delivery: deferred until the cap, then final.
@@ -2913,8 +2972,8 @@ export const register: Register = (on, options) => {
     resetTurnState('start')
     // The pinned inbox key, shown at every start, so a changed pin is seen.
     if (config.inboxSlug) {
-      void inboxPin($, config.inboxSlug).then(pin => {
-        try { $.ui.log(`fleet-delivery: AIgent Inbox ${pin ? `pinned key ${pin.fp} (page ${pin.version})` : 'has no pinned key: answers are input only'}`) } catch {}
+      void seatName($).then(seat => inboxPinNotice($, config.inboxServer, config.inboxSlug, config.inboxName || seat || 'fleet-delivery')).then(line => {
+        try { $.ui.log(`fleet-delivery: ${line}`) } catch {}
       }).catch(() => {})
     }
     warnedNoConditionalFs = false

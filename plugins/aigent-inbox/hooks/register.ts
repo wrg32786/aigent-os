@@ -111,10 +111,18 @@ export const INBOX_VERIFY =
   "ok=c.verify(null,Buffer.from(msg,'utf8'),k,Buffer.from(sig,'base64url'))}catch{}process.stdout.write(ok?'ok':'bad')})"
 
 export type InboxPin = { version: string; pub: string; fp: string; pinnedAt?: number }
+// A fingerprint: the first 16 bytes (128 bits) of SHA-256 over the raw public key, in eight groups of four.
+export const INBOX_FP = /^[0-9A-F]{4}(?:-[0-9A-F]{4}){7}$/
+const INBOX_SIGNED_MAX_AGE_MS = 7 * 24 * 60 * 60_000
+
+async function inboxHome($: $): Promise<string | null> {
+  const home = (await $.env.get('USERPROFILE')) || (await $.env.get('HOME'))
+  return home ? home.replace(/[\\/]+$/, '') : null
+}
 
 export async function inboxPinPath($: $): Promise<string | null> {
-  const home = (await $.env.get('USERPROFILE')) || (await $.env.get('HOME'))
-  return home ? `${home.replace(/[\\/]+$/, '')}/.aigent/inbox-pin.json` : null
+  const home = await inboxHome($)
+  return home ? `${home}/.aigent/inbox-pin.json` : null
 }
 
 // The pin of one inbox, or null: one user-level file, keyed by slug, read by every seat.
@@ -123,12 +131,54 @@ export async function inboxPin($: $, slug: string): Promise<InboxPin | null> {
   if (!path) return null
   try {
     const pin = JSON.parse(await $.fs.read(path))?.[slug]
-    return isRecord(pin) && typeof pin.version === 'string' && typeof pin.pub === 'string' && typeof pin.fp === 'string'
+    return isRecord(pin) && typeof pin.version === 'string' && typeof pin.pub === 'string' && typeof pin.fp === 'string' && INBOX_FP.test(pin.fp)
       ? { version: pin.version, pub: pin.pub, fp: pin.fp, pinnedAt: inboxNum(pin.pinnedAt) }
       : null
   } catch {
     return null
   }
+}
+
+// The pinned key as a start line, and a card in the inbox when the pin changed
+// since this machine last saw it (an agent can rewrite the pin file; this is how
+// the operator notices). Returns the line to log.
+export async function inboxPinNotice($: $, server: string, slug: string, seat: string): Promise<string> {
+  const pin = await inboxPin($, slug)
+  if (!pin) return 'AIgent Inbox has no pinned key: answers to cards that need your word count only when typed in chat'
+  const home = await inboxHome($)
+  const seenPath = home ? `${home}/.aigent/inbox-pin-seen-${slug}.json` : null
+  let seen = ''
+  let version = 0
+  try {
+    if (seenPath) {
+      const stat = await $.fs.stat(seenPath)
+      if (stat.kind === 'file') {
+        version = stat.version ?? -1
+        seen = String(JSON.parse(await $.fs.read(seenPath))?.fp ?? '')
+      }
+    }
+  } catch {}
+  if (seenPath && version >= 0 && seen !== pin.fp) {
+    const wrote = await $.fs.write(seenPath, JSON.stringify({ fp: pin.fp, at: await $.clock.now() }) + '\n', { ifVersion: version }).catch(() => undefined)
+    if (wrote?.isSet && seen) {
+      try {
+        await $.mcp.call(server, 'db_write', {
+          slug,
+          ops: [{
+            op: 'set', path: `decisions/aigent-inbox-pin-${pin.fp.slice(0, 9)}`,
+            data: {
+              rev: 1, status: 'open', kind: 'fleet', seat, waitingSince: await $.clock.now(),
+              q: `The inbox signing key changed to ${pin.fp}`,
+              ctx: `It was ${seen}. If you did not run /inbox-pin, someone rewrote the pin file on this machine.`,
+              yes: 'Nothing: this card only reports it.',
+              more: 'If you did not change it, run /inbox-pin again with a new passphrase, and do not sign until you have.',
+            },
+          }],
+        })
+      } catch {}
+    }
+  }
+  return `AIgent Inbox pinned key ${pin.fp} (page ${pin.version})`
 }
 
 // The page's live version, from get_artifact, or null.
@@ -146,18 +196,26 @@ export async function inboxLiveVersion($: $, server: string, slug: string): Prom
 // Signed only when every check holds: a signature from the pinned key, the
 // page still at the pinned version, and the signed card fields equal to the
 // decision as it stands (rev, question and Yes text are checked by inboxMismatch).
-export async function inboxProof($: $, server: string, slug: string, a: Record<string, unknown>, d: Record<string, unknown>): Promise<InboxProof> {
+export async function inboxProof($: $, server: string, slug: string, id: string, a: Record<string, unknown>, d: Record<string, unknown>): Promise<InboxProof> {
+  if (d.word !== true) return { signed: false, why: 'not a word card' }
   if (typeof a.sig !== 'string' || typeof a.fp !== 'string') return { signed: false, why: 'unsigned' }
-  if (name(a.seat) !== name(d.seat) || a.kind !== d.kind || (a.word === true) !== (d.word === true)) return { signed: false, why: 'card changed' }
-  if (d.word === true && !(typeof d.yes === 'string' && d.yes.trim())) return { signed: false, why: 'card has no Yes text' }
+  // The signature names its card: a signed answer copied onto another card is not that card's answer.
+  if (a.decision !== id) return { signed: false, why: 'answer for another card' }
+  if (name(a.seat) !== name(d.seat) || a.kind !== d.kind || a.word !== true) return { signed: false, why: 'card changed' }
+  if (!(typeof d.yes === 'string' && d.yes.trim())) return { signed: false, why: 'card has no Yes text' }
+  if (!((await $.clock.now()) - inboxNum(a.at) <= INBOX_SIGNED_MAX_AGE_MS)) return { signed: false, why: 'answer older than a week' }
   const pin = await inboxPin($, slug)
   if (!pin) return { signed: false, why: 'no pinned key' }
   if (a.fp !== pin.fp) return { signed: false, why: 'not the pinned key' }
-  if ((await inboxLiveVersion($, server, slug)) !== pin.version) return { signed: false, why: 'inbox page changed since the pin' }
+  const live = await inboxLiveVersion($, server, slug)
+  if (!live) return { signed: false, why: 'page version unreadable' }
+  if (live !== pin.version) return { signed: false, why: 'inbox page changed since the pin' }
   try {
+    const home = await inboxHome($)
     const ran = await $.process.run(['node', '-e', INBOX_VERIFY], {
       stdin: JSON.stringify({ pub: pin.pub, msg: inboxSignedText(slug, a), sig: a.sig }),
       timeoutMs: 20_000,
+      ...(home ? { cwd: home } : {}),
     })
     return ran.exitCode === 0 && ran.stdout.trim() === 'ok' ? { signed: true, fp: pin.fp } : { signed: false, why: 'bad signature' }
   } catch {
@@ -546,7 +604,7 @@ async function againOne($: $, list: InboxDoc[], ledger: Map<string, Entry>): Pro
       if (!(await append($, item, 'acked-or-changed'))) return 'held'
       continue
     }
-    const proof = await inboxProof($, config.server, config.slug, got.a, got.d)
+    const proof: InboxProof = { signed: false, why: 'second offer' }
     const sent = await submit($, item, [AGAIN, inboxText(doc.id, got.d, got.a, proof), ACK_LINE(doc.id)].join('\n'), 'reoffering', 'reoffered')
     return sent === 'failed' ? 'held' : sent
   }
@@ -596,6 +654,7 @@ export async function deliver($: $): Promise<void> {
         if (await append($, item, `error:inbox-${why}`) && why !== 'closed') await refuse($, doc.id, got.version, why)
         continue
       }
+      const proof = await inboxProof($, config.server, config.slug, doc.id, got.a, got.d)
       // Everything that can hold a submit is checked before the pickup, so an
       // answer is picked up only when it is about to be handed over.
       if (busy || !(await stillOwner($)) || (await $.prompt.read()).text !== '') return
@@ -608,7 +667,6 @@ export async function deliver($: $): Promise<void> {
       const first = wrote.find(isRecord)
       const results = first && Array.isArray(first.results) ? first.results : []
       if (!(isRecord(results[0]) && typeof results[0].version === 'number')) return
-      const proof = await inboxProof($, config.server, config.slug, got.a, got.d)
       if ((await submit($, item, `${inboxText(doc.id, got.d, got.a, proof)}\n${ACK_LINE(doc.id)}`)) !== 'sent') reoffer = true
       return
     }
@@ -619,14 +677,13 @@ export async function deliver($: $): Promise<void> {
 
 // --- /inbox-pin: the one human act that pins the page and the key ---------
 
-const FP = /^[0-9A-F]{4}-[0-9A-F]{4}$/
 
 // The fingerprint of a raw Ed25519 public key, as the page shows it.
 export async function fingerprint(pub: string): Promise<string> {
   const raw = Uint8Array.from(atob(pub.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((pub.length + 3) % 4)), c => c.charCodeAt(0))
   const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', raw))
-  const hex = Array.from(hash.slice(0, 4), x => x.toString(16).padStart(2, '0')).join('').toUpperCase()
-  return `${hex.slice(0, 4)}-${hex.slice(4)}`
+  const hex = Array.from(hash.slice(0, 16), x => x.toString(16).padStart(2, '0')).join('').toUpperCase()
+  return (hex.match(/.{4}/g) ?? []).join('-')
 }
 
 async function publishPage($: $, base: string): Promise<string | null> {
@@ -646,48 +703,88 @@ async function publishPage($: $, base: string): Promise<string | null> {
 // since the last pin (the live version still equals it, read before this
 // command's own publish); otherwise a foreign version may have seen the
 // passphrase, and a new one is required.
+// The pin file, read for a conditional rewrite. null when it cannot be read or
+// does not parse: it is then never overwritten (other inboxes' pins live there).
+async function readPins($: $): Promise<{ path: string; version: number; all: Record<string, unknown> } | null> {
+  const path = await inboxPinPath($)
+  if (!path) return null
+  try {
+    const seen = await $.fs.stat(path)
+    if (seen.kind !== 'file') return null
+    const all = JSON.parse(await $.fs.read(path))
+    return seen.version !== undefined && isRecord(all) ? { path, version: seen.version, all } : null
+  } catch (err) {
+    return /ENOENT/.test(String((err as Error)?.message ?? err)) ? { path, version: 0, all: {} } : null
+  }
+}
+
+const burnedOf = (entry: unknown): string[] =>
+  isRecord(entry) && Array.isArray(entry.burned) ? entry.burned.filter((x): x is string => typeof x === 'string') : []
+
+// Writes this inbox's entry: the pin when one is given, and the burned list always.
+async function writePin($: $, pins: { path: string; version: number; all: Record<string, unknown> }, pin: InboxPin | null, burned: string[]): Promise<boolean> {
+  const prior = isRecord(pins.all[config.slug]) ? pins.all[config.slug] as Record<string, unknown> : {}
+  const entry = pin ? { ...pin, burned } : { ...prior, burned }
+  const wrote = await $.fs.write(pins.path, JSON.stringify({ ...pins.all, [config.slug]: entry }, null, 2) + '\n', { ifVersion: pins.version }).catch(() => undefined)
+  return !!wrote?.isSet
+}
+
+// Publishes the page from this plugin's own file, has the person read back the
+// fingerprint their unlocked key shows, and pins that key with the version this
+// command published. A fingerprint typed into a pin that then fails is burned:
+// a page that changed during the pin may have seen its passphrase. When anything
+// was published since the last pin (read before this command's own publish),
+// every earlier fingerprint is burned too.
 export async function pinInbox($: $): Promise<string> {
   if (!config.slug) return 'inbox-pin: set the inboxSlug option first'
+  const before = await readPins($)
+  if (!before) return 'inbox-pin: ~/.aigent/inbox-pin.json cannot be read; fix or move it, then run /inbox-pin again'
   const old = await inboxPin($, config.slug)
-  const before = await inboxLiveVersion($, config.server, config.slug)
-  if (!before) return 'inbox-pin: cannot read the inbox page; check the artifacts connector'
-  const unchanged = !!old && before === old.version
-  const published = await publishPage($, before)
+  let burned = burnedOf(before.all[config.slug])
+  const live = await inboxLiveVersion($, config.server, config.slug)
+  if (!live) return 'inbox-pin: cannot read the inbox page; check the artifacts connector'
+  const unchanged = !!old && live === old.version
+  if (old && !unchanged) burned = [...new Set([...burned, old.fp])]
+  const startedAt = await $.clock.now()
+  const published = await publishPage($, live)
   if (!published) return 'inbox-pin: could not publish the inbox page from the plugin'
   let typed: string
   try {
     typed = (await $.ui.ask(
-      'Open your AIgent Inbox, choose "Your key", and unlock it with your passphrase. What fingerprint does it show (like AB12-CD34)?',
-      ['I cannot do it now'],
+      'The inbox page was just republished. Reload your AIgent Inbox, choose "Your key", and unlock it with your passphrase now. What fingerprint does it show? Paste it here.',
+      { options: ['I cannot do it now', 'Cancel'], header: 'Inbox pin' },
     )).trim().toUpperCase()
   } catch {
     return 'inbox-pin: no answer; nothing is pinned'
   }
-  if (!FP.test(typed)) return 'inbox-pin: no fingerprint given; nothing is pinned'
-  if (old && typed === old.fp && !unchanged) {
-    return `inbox-pin: the inbox page was published since the last pin, so the old key ${old.fp} may have been seen by another version of the page. Set a new passphrase (unlock with it), then run /inbox-pin again.`
+  if (!INBOX_FP.test(typed)) return 'inbox-pin: no fingerprint given; nothing is pinned'
+  const fail = async (text: string) => {
+    const pins = await readPins($)
+    if (pins) await writePin($, pins, null, [...new Set([...burnedOf(pins.all[config.slug]), ...burned, typed])])
+    return `${text} The fingerprint ${typed} is now retired: unlock with a new passphrase before the next /inbox-pin.`
+  }
+  if (burned.includes(typed)) {
+    const pins = await readPins($)
+    if (pins) await writePin($, pins, null, [...new Set([...burnedOf(pins.all[config.slug]), ...burned])])
+    return `inbox-pin: ${typed} was retired (the inbox page was published since that key was pinned, or a pin with it failed). Unlock with a new passphrase, then run /inbox-pin again.`
   }
   const keyDoc = inboxGet(await call($, 'db_get', { path: `keys/${typed}` }))
   const pub = keyDoc?.exists && keyDoc.data && typeof keyDoc.data.pub === 'string' ? keyDoc.data.pub : ''
-  if (!pub || (await fingerprint(pub)) !== typed) return `inbox-pin: the inbox has no key ${typed}; unlock under "Your key" first`
-  if ((await inboxLiveVersion($, config.server, config.slug)) !== published) {
-    return 'inbox-pin: the inbox page changed while pinning; nothing is pinned. Run /inbox-pin again.'
+  if (!pub || (await fingerprint(pub)) !== typed) return fail(`inbox-pin: the inbox has no key ${typed}; nothing is pinned.`)
+  // shortcut: one minute of slack for a browser clock behind this machine's; tighten if clocks are kept in step.
+  if (!(inboxNum(keyDoc?.data?.at) >= startedAt - 60_000)) {
+    return fail(`inbox-pin: key ${typed} was unlocked before this pin started, on a page this pin did not publish; nothing is pinned.`)
   }
-  const path = await inboxPinPath($)
-  if (!path) return 'inbox-pin: no home folder'
-  let all: Record<string, unknown> = {}
-  let version = 0
-  try {
-    const seen = await $.fs.stat(path)
-    if (seen.kind === 'file') {
-      version = seen.version ?? -1
-      all = JSON.parse(await $.fs.read(path))
-    }
-  } catch {}
-  if (version < 0 || !isRecord(all)) return 'inbox-pin: the pin file cannot be updated safely'
+  if (old && typed === old.fp && pub !== old.pub) return fail(`inbox-pin: key ${typed} has a different public key from the pinned one; nothing is pinned.`)
+  if ((await inboxLiveVersion($, config.server, config.slug)) !== published) {
+    return fail('inbox-pin: the inbox page changed while pinning; nothing is pinned.')
+  }
+  const pins = await readPins($)
+  if (!pins) return 'inbox-pin: the pin file cannot be updated safely'
   const pin: InboxPin = { version: published, pub, fp: typed, pinnedAt: await $.clock.now() }
-  const wrote = await $.fs.write(path, JSON.stringify({ ...all, [config.slug]: pin }, null, 2) + '\n', { ifVersion: version }).catch(() => undefined)
-  if (!wrote?.isSet) return 'inbox-pin: the pin file changed meanwhile; run /inbox-pin again'
+  if (!(await writePin($, pins, pin, [...new Set([...burnedOf(pins.all[config.slug]), ...burned])]))) {
+    return 'inbox-pin: the pin file changed meanwhile; run /inbox-pin again'
+  }
   await call($, 'db_write', { ops: [{ op: 'set', path: 'meta/pin', data: { fp: typed, version: published, at: pin.pinnedAt } }] })
   return `inbox-pin: pinned key ${typed} with page version ${published}. Signed answers to cards that need your word now count as your word.`
 }
@@ -719,11 +816,8 @@ export const register: Register = (onEvent, options) => {
         await $.command.register({ name: 'inbox-pin', description: 'aigent-inbox: publish the inbox page from this plugin and pin your signing key (asks you for its fingerprint)' })
       } catch {}
       config.agent = await projectName($)
-      // The pinned key, shown at every start, so a changed pin is seen.
-      if (on()) {
-        const pin = await inboxPin($, config.slug)
-        say($, pin ? `pinned key ${pin.fp} (page ${pin.version})` : 'no pinned key: answers are input only; run /inbox-pin to sign them')
-      }
+      // The pinned key, shown at every start; a changed pin is filed to the inbox.
+      if (on()) say($, await inboxPinNotice($, config.server, config.slug, config.agent))
     }
     if (on()) {
       stopTimers()

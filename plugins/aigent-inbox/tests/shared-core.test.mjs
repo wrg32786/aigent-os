@@ -70,7 +70,7 @@ test('the page and /inbox-pin compute the same fingerprint', async () => {
   for (let i = 0; i < 5; i++) {
     const pub = generateKeyPairSync('ed25519').publicKey.export({ format: 'jwk' }).x
     const fp = await pageFp(pub)
-    assert.match(fp, /^[0-9A-F]{4}-[0-9A-F]{4}$/)
+    assert.match(fp, /^[0-9A-F]{4}(?:-[0-9A-F]{4}){7}$/)
     assert.equal(await pinFp(pub), fp)
   }
 })

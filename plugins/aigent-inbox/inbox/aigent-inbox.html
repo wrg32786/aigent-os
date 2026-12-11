@@ -71,6 +71,7 @@ textarea{width:100%;max-width:68ch;min-height:90px;font:inherit;font-size:16px;p
 .state{color:var(--hot);font-size:13px;padding:0 10px 10px}
 .lock{max-width:68ch;padding:12px 14px;border:1px solid var(--hot);border-radius:8px;margin:10px 0 14px}
 .lock .lockmsg{font-weight:600}
+.lock .fp{font-family:ui-monospace,Consolas,monospace;user-select:all;-webkit-user-select:all;word-break:break-all}
 .lock input{width:100%;font-size:16px;padding:10px;border:1px solid var(--line);border-radius:8px;margin:8px 0;background:var(--panel);color:var(--ink)}
 .toast{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(16px + env(safe-area-inset-bottom,0px));background:var(--ink);color:var(--bg);padding:10px 16px;border-radius:10px;font-size:14px;max-width:calc(100% - 32px);z-index:5}
 .chips{display:none}
@@ -137,11 +138,11 @@ async function saltBytes() {
   await ref.set({ salt: b64u(fresh), at: Date.now() });
   return fresh;
 }
-// The fingerprint /inbox-pin asks for: the first four bytes of SHA-256 over the raw public key.
+// The fingerprint /inbox-pin asks for: the first 16 bytes of SHA-256 over the raw public key.
 async function fingerprintOf(pub) {
   const h = new Uint8Array(await crypto.subtle.digest("SHA-256", unb64u(pub)));
-  const hex = Array.from(h.slice(0, 4), x => x.toString(16).padStart(2, "0")).join("").toUpperCase();
-  return hex.slice(0, 4) + "-" + hex.slice(4);
+  const hex = Array.from(h.slice(0, 16), x => x.toString(16).padStart(2, "0")).join("").toUpperCase();
+  return hex.match(/.{4}/g).join("-");
 }
 async function unlock(pass) {
   if (pass.length < 20 || pass.trim().split(/\s+/).length < 4) throw new Error("Use at least four words and 20 characters.");
@@ -160,10 +161,14 @@ function lockPanel(d) {
   const w = el("div", "lock");
   const mismatch = key && pinnedFp && pinnedFp !== key.fp ? " This key does not match the pinned key " + pinnedFp + ", so answers signed with it do not count as your word." : "";
   if (key) {
-    w.append(el("div", "lockmsg", (d ? "Signing as " : "Your key: ") + key.fp + "." + mismatch));
+    const line = el("div", "lockmsg", d ? "Signing as " : "Your key's fingerprint (paste it into /inbox-pin): ");
+    line.append(el("span", "fp", key.fp));
+    w.append(line);
+    if (mismatch) w.append(el("div", "meta", mismatch.trim()));
     return w;
   }
   w.append(el("div", "lockmsg", lockMsg || (d ? "This card needs your word. Unlock with your passphrase to answer it." : "Unlock with your passphrase to see your key's fingerprint.")));
+  w.append(el("div", "meta", "Your passphrase is only ever asked here, on your own AIgent Inbox, and only for cards marked Needs your word. Never type it anywhere else."));
   const pw = el("input"); pw.type = "password"; pw.autocomplete = "current-password"; pw.placeholder = "Your passphrase";
   const go = el("button", "y", "Unlock"); go.type = "button"; go.disabled = !db;
   go.addEventListener("click", async () => {
@@ -179,7 +184,7 @@ function lockPanel(d) {
       const pending = unlockFor;
       unlockFor = null;
       render();
-      if (pending) await answer(pending.d, pending.choice, pending.text);
+      if (pending && pending.d.id === sel && box !== "key") await answer(pending.d, pending.choice, pending.text);
     } catch (e) {
       lockMsg = (e && e.message) || "Could not unlock.";
       render();
@@ -280,7 +285,7 @@ function boxButton(b, chip) {
   x.type = "button"; x.setAttribute("aria-current", String(box === b.id));
   if (chip) x.textContent = b.name + (n ? " " + n : "");
   else x.append(el("span", null, b.name), el("span", "c", n || ""));
-  x.addEventListener("click", () => { box = b.id; sel = null; document.getElementById("app").classList.remove("reading"); render(); });
+  x.addEventListener("click", () => { box = b.id; sel = null; unlockFor = null; document.getElementById("app").classList.remove("reading"); render(); });
   return x;
 }
 
@@ -329,7 +334,7 @@ function render() {
     if (a) tags.append(el("span", "tag ans", str(a.choice)));
     else if (closed(d)) tags.append(el("span", "tag ans", "Closed"));
     r.append(av, el("span", "from", str(d.seat)), el("span", "when", a || closed(d) ? ago(doneAt(d)) : ago(d.waitingSince)), el("span", "subj", str(d.q)), tags);
-    r.addEventListener("click", () => { sel = d.id; document.getElementById("app").classList.add("reading"); render(); document.getElementById("pane").scrollTop = 0; });
+    r.addEventListener("click", () => { if (sel !== d.id) unlockFor = null; sel = d.id; document.getElementById("app").classList.add("reading"); render(); document.getElementById("pane").scrollTop = 0; });
     ml.append(r);
   });
   renderPane(cur.list.find(d => d.id === sel) || null);

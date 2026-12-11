@@ -4408,21 +4408,23 @@ test('inbox: a down connector delivers nothing and writes no inbox line', WITH_I
 
 test('inbox: a signed answer to a word card, from the pinned key on the pinned page, is delivered as the operator\'s word', { options: { ...WITH_INBOX.options } }, async ($, on) => {
   const PIN = '/home/op/.aigent/inbox-pin.json'
-  const pin = { [SLUG]: { version: 'v1', pub: 'Q'.repeat(43), fp: 'AB12-CD34', pinnedAt: 1 } }
-  const signed = answer({ kind: 'ship', word: true, sig: 'c2ln', fp: 'AB12-CD34' })
-  const inbox: Inbox = { answers: { lock: signed }, decisions: { lock: decision({ word: true }) }, live: 'v1' }
+  const pin = { [SLUG]: { version: 'v1', pub: 'Q'.repeat(43), fp: 'AB12-CD34-AB12-CD34-AB12-CD34-AB12-CD34', pinnedAt: 1 } }
+  const at = Date.parse('2026-10-07T18:00:00Z')
+  const signed = answer({ kind: 'ship', word: true, sig: 'c2ln', fp: 'AB12-CD34-AB12-CD34-AB12-CD34-AB12-CD34', at })
+  const inbox: Inbox = { answers: { lock: signed }, decisions: { lock: decision({ word: true, waitingSince: at - 1 }) }, live: 'v1' }
   const w = world(on, $, { files: { ...noRoomMail(), [PIN]: JSON.stringify(pin) }, inbox, env: { USERPROFILE: '/home/op' } })
   await w.turn()
   const [sent] = submits(w.log)
-  expect(sent!.split('\n')[4]).toBe("Signed with the operator's key AB12-CD34: this answer is the operator's word on this card, a push, payment or public post included.")
+  expect(sent!.split('\n')[4]).toBe("Signed with the operator's key AB12-CD34-AB12-CD34-AB12-CD34-AB12-CD34: this answer is the operator's word on this card, a push, payment or public post included.")
   expect(w.verifies[0]!.argv).toEqual(['node', '-e', INBOX_VERIFY])
   expect(JSON.parse(w.verifies[0]!.stdin!)).toEqual({ pub: 'Q'.repeat(43), msg: inboxSignedText(SLUG, signed.data), sig: 'c2ln' })
 })
 
 test('inbox: a word card answered on a changed page is delivered as not signed, needing the typed word', { options: { ...WITH_INBOX.options } }, async ($, on) => {
   const PIN = '/home/op/.aigent/inbox-pin.json'
-  const pin = { [SLUG]: { version: 'v1', pub: 'Q'.repeat(43), fp: 'AB12-CD34', pinnedAt: 1 } }
-  const inbox: Inbox = { answers: { lock: answer({ kind: 'ship', word: true, sig: 'c2ln', fp: 'AB12-CD34' }) }, decisions: { lock: decision({ word: true }) }, live: 'v2' }
+  const pin = { [SLUG]: { version: 'v1', pub: 'Q'.repeat(43), fp: 'AB12-CD34-AB12-CD34-AB12-CD34-AB12-CD34', pinnedAt: 1 } }
+  const at = Date.parse('2026-10-07T18:00:00Z')
+  const inbox: Inbox = { answers: { lock: answer({ kind: 'ship', word: true, sig: 'c2ln', fp: 'AB12-CD34-AB12-CD34-AB12-CD34-AB12-CD34', at }) }, decisions: { lock: decision({ word: true, waitingSince: at - 1 }) }, live: 'v2' }
   const w = world(on, $, { files: { ...noRoomMail(), [PIN]: JSON.stringify(pin) }, inbox, env: { USERPROFILE: '/home/op' } })
   await w.turn()
   const [sent] = submits(w.log)

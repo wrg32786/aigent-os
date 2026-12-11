@@ -27,7 +27,7 @@ type Inbox = {
   beforeWrite?: () => void
   // The page's live version (get_artifact), the keys the page wrote, meta docs, and publishes.
   live?: string
-  keys?: Record<string, { pub: string }>
+  keys?: Record<string, { pub: string; at?: number }>
   meta?: Record<string, Record<string, unknown>>
   published?: number
 }
@@ -148,6 +148,7 @@ function rig(on: On, $: { session: { start: (e: never) => Promise<unknown>; end:
     calls.push(e.args.collection ? `${e.tool}:${e.args.collection}` : e.tool)
     expect(e.server).toBe('claude-artifacts')
     if (e.tool === 'get_artifact') {
+      if (inbox.live === 'unreadable') return { value: { isError: true, content: [{ type: 'text', text: 'not connected' }] } }
       return { value: { isError: false, content: [{ type: 'text', text: JSON.stringify({ slug: SLUG, version: inbox.live ?? 'v1', read: 'owner' }) }] } }
     }
     if (e.tool === 'publish_version') {
@@ -168,7 +169,7 @@ function rig(on: On, $: { session: { start: (e: never) => Promise<unknown>; end:
       const [kind, id] = String(e.args.path).split('/')
       const all = { ...inbox.answers, ...(inbox.page2 ?? {}) }
       const doc = kind === 'answers' ? all[id!]
-        : kind === 'keys' ? (inbox.keys?.[id!] ? { version: 1, data: inbox.keys[id!]! } : undefined)
+        : kind === 'keys' ? (inbox.keys?.[id!] ? { version: 1, data: { at: NOW, ...inbox.keys[id!]! } } : undefined)
         : inbox.decisions[id!] ? { version: 1, data: inbox.decisions[id!]! } : undefined
       return doc ? wrapDocs({ notice: 'n', exists: true, version: doc.version }, [JSON.stringify(doc.data)]) : wrapDocs({ notice: 'n', exists: false }, [])
     }
@@ -594,8 +595,10 @@ test('an answer picked up but not sent goes to the marked path at the next chanc
 const word = (extra: Record<string, unknown> = {}) => decision({ word: true, ...extra })
 const signedAnswer = (fp: string, extra: Record<string, unknown> = {}) =>
   answer({ decision: 'lock', kind: 'ship', word: true, sig: 'c2lnbmF0dXJl', fp, ...extra })
-const pinFile = (fp: string, version = 'v1') => JSON.stringify({ [SLUG]: { version, pub: PUB, fp, pinnedAt: 1 } })
+const pinFile = (fp: string, version = 'v1', burned: string[] = []) => JSON.stringify({ [SLUG]: { version, pub: PUB, fp, pinnedAt: 1, burned } })
 const lastLine = (text: string) => text.split('\n')[4]
+const unsigned = (why: string) => `Not signed (${why}): this card needs the operator's word. Ask for it typed in this chat before you act.`
+const pinRun = async ($: { command: { run: (e: never) => Promise<unknown> } }) => ((await $.command.run({ command: 'inbox-pin', args: '', ...RUN } as never)) as { text?: string }).text
 
 test('a signed answer from the pinned key, on the pinned page, is the operator\'s word; the check reads its payload on stdin', OPTS, async ($, on) => {
   const fp = await fingerprint(PUB)
@@ -606,8 +609,7 @@ test('a signed answer from the pinned key, on the pinned page, is the operator\'
   expect(lastLine(r.submits[0]!)).toBe(`Signed with the operator's key ${fp}: this answer is the operator's word on this card, a push, payment or public post included.`)
   const run = r.procs.find(x => x.argv[2] === INBOX_VERIFY)!
   expect(run.argv).toEqual(['node', '-e', INBOX_VERIFY])
-  const sent = JSON.parse(run.stdin!)
-  expect(sent).toEqual({ pub: PUB, msg: inboxSignedText(SLUG, inbox.answers.lock!.data), sig: 'c2lnbmF0dXJl' })
+  expect(JSON.parse(run.stdin!)).toEqual({ pub: PUB, msg: inboxSignedText(SLUG, inbox.answers.lock!.data), sig: 'c2lnbmF0dXJl' })
 })
 
 test('the inbox page changed since the pin: the answer goes as unsigned, needing the typed word', OPTS, async ($, on) => {
@@ -615,29 +617,71 @@ test('the inbox page changed since the pin: the answer goes as unsigned, needing
   const inbox: Inbox = { answers: { lock: signedAnswer(fp) }, decisions: { lock: word() }, live: 'v9' }
   const r = rig(on, $, { inbox, files: { [PIN]: pinFile(fp) } })
   await r.start()
-  expect(lastLine(r.submits[0]!)).toBe("Not signed (inbox page changed since the pin): this card needs the operator's word. Ask for it typed in this chat before you act.")
+  expect(lastLine(r.submits[0]!)).toBe(unsigned('inbox page changed since the pin'))
 })
 
-test('a word card answered without a signature, with a bad one, or with changed card fields is not the operator\'s word', OPTS, async ($, on) => {
+test('a word card answered without a signature, with a bad one, with changed card fields, or with another key is not the operator\'s word', OPTS, async ($, on) => {
   const fp = await fingerprint(PUB)
   const inbox: Inbox = {
     answers: {
       a: answer({ decision: 'a', kind: 'ship', word: true, at: POSTED + 1 }),
       b: signedAnswer(fp, { decision: 'b', at: POSTED + 2 }),
       c: signedAnswer(fp, { decision: 'c', kind: 'fleet', at: POSTED + 3 }),
+      d: signedAnswer('FFFF-0000-FFFF-0000-FFFF-0000-FFFF-0000', { decision: 'd', at: POSTED + 4 }),
     },
-    decisions: { a: word(), b: word(), c: word() },
+    decisions: { a: word(), b: word(), c: word(), d: word() },
     live: 'v1',
   }
   const r = rig(on, $, { inbox, files: { [PIN]: pinFile(fp) }, verify: 'bad' })
   await r.start()
+  for (let i = 0; i < 3; i++) await r.turn()
+  expect(r.submits.map(lastLine)).toEqual([unsigned('unsigned'), unsigned('bad signature'), unsigned('card changed'), unsigned('not the pinned key')])
+})
+
+test('a signed answer copied onto another card is not that card\'s answer', OPTS, async ($, on) => {
+  const fp = await fingerprint(PUB)
+  // Signed for card X, then copied whole to answers/Y with a decisions/Y made to match.
+  const inbox: Inbox = { answers: { y: signedAnswer(fp, { decision: 'x' }) }, decisions: { y: word() }, live: 'v1' }
+  const r = rig(on, $, { inbox, files: { [PIN]: pinFile(fp) } })
+  await r.start()
+  expect(lastLine(r.submits[0]!)).toBe(unsigned('answer for another card'))
+  expect(r.procs.some(x => x.argv[2] === INBOX_VERIFY)).toBe(false)
+})
+
+test('a signed answer older than a week is not the operator\'s word', OPTS, async ($, on) => {
+  const fp = await fingerprint(PUB)
+  const old = NOW - 8 * 24 * 60 * 60_000
+  const inbox: Inbox = { answers: { lock: signedAnswer(fp, { at: old }) }, decisions: { lock: word({ waitingSince: old - 1 }) }, live: 'v1' }
+  const r = rig(on, $, { inbox, files: { [PIN]: pinFile(fp) } })
+  await r.start()
+  expect(lastLine(r.submits[0]!)).toBe(unsigned('answer older than a week'))
+})
+
+test('a second offer of a signed answer is never signed: after a clear it asks for the typed word', OPTS, async ($, on) => {
+  const fp = await fingerprint(PUB)
+  const inbox: Inbox = { answers: { lock: signedAnswer(fp) }, decisions: { lock: word() }, live: 'v1' }
+  const r = rig(on, $, { inbox, files: { [PIN]: pinFile(fp) } })
+  await r.start()
+  expect(lastLine(r.submits[0]!)).toMatch(/^Signed with the operator's key /)
+  await r.clear()
   await r.turn()
-  await r.turn()
-  expect(r.submits.map(lastLine)).toEqual([
-    "Not signed (unsigned): this card needs the operator's word. Ask for it typed in this chat before you act.",
-    "Not signed (bad signature): this card needs the operator's word. Ask for it typed in this chat before you act.",
-    "Not signed (card changed): this card needs the operator's word. Ask for it typed in this chat before you act.",
-  ])
+  expect(r.submits).toHaveLength(2)
+  expect(r.submits[1]!.split('\n')[0]).toBe('(Again, after a restart or a clear: act on it only if you have not already.)')
+  expect(r.submits[1]!.split('\n')[5]).toBe(unsigned('second offer'))
+})
+
+test('a pin that changed since this machine last saw it is filed to the inbox once', OPTS, async ($, on) => {
+  const fp = await fingerprint(PUB)
+  const seen = `${HOME}/.aigent/inbox-pin-seen-${SLUG}.json`
+  const inbox: Inbox = { answers: {}, decisions: {}, live: 'v1' }
+  const r = rig(on, $, { inbox, files: { [PIN]: pinFile(fp), [seen]: JSON.stringify({ fp: 'AAAA-AAAA-AAAA-AAAA-AAAA-AAAA-AAAA-AAAA' }) } })
+  await r.start()
+  const filed = Object.entries(inbox.decisions).filter(([id]) => id.startsWith('aigent-inbox-pin-'))
+  expect(filed).toHaveLength(1)
+  expect(filed[0]![1]).toEqual(expect.objectContaining({ status: 'open', kind: 'fleet', q: `The inbox signing key changed to ${fp}` }))
+  expect(JSON.parse(r.files.get(seen)!).fp).toBe(fp)
+  await r.start()
+  expect(Object.keys(inbox.decisions).filter(id => id.startsWith('aigent-inbox-pin-'))).toHaveLength(1)
 })
 
 test('/inbox-pin publishes the page from the plugin, asks for the fingerprint, and pins it with the version it published', OPTS, async ($, on) => {
@@ -645,56 +689,76 @@ test('/inbox-pin publishes the page from the plugin, asks for the fingerprint, a
   const inbox: Inbox = { answers: {}, decisions: {}, live: 'v1', keys: { [fp]: { pub: PUB } } }
   const r = rig(on, $, { inbox, typed: fp.toLowerCase() })
   await r.start()
-  const done = await $.command.run({ command: 'inbox-pin', args: '', ...RUN }) as { text?: string }
-  expect(done.text).toBe(`inbox-pin: pinned key ${fp} with page version p1. Signed answers to cards that need your word now count as your word.`)
-  expect(JSON.parse(r.files.get(PIN)!)[SLUG]).toEqual(expect.objectContaining({ version: 'p1', pub: PUB, fp }))
+  expect(await pinRun($)).toBe(`inbox-pin: pinned key ${fp} with page version p1. Signed answers to cards that need your word now count as your word.`)
+  expect(JSON.parse(r.files.get(PIN)!)[SLUG]).toEqual(expect.objectContaining({ version: 'p1', pub: PUB, fp, burned: [] }))
   expect(inbox.meta?.pin).toEqual(expect.objectContaining({ fp, version: 'p1' }))
 })
 
-test('/inbox-pin keeps the old key only when nothing was published since the pin', OPTS, async ($, on) => {
+test('/inbox-pin keeps the old key only when nothing was published since the pin, and then retires it', OPTS, async ($, on) => {
   const fp = await fingerprint(PUB)
   const same: Inbox = { answers: {}, decisions: {}, live: 'v1', keys: { [fp]: { pub: PUB } } }
   const r = rig(on, $, { inbox: same, typed: fp, files: { [PIN]: pinFile(fp, 'v1') } })
   await r.start()
-  const kept = await $.command.run({ command: 'inbox-pin', args: '', ...RUN }) as { text?: string }
-  expect(kept.text).toMatch(/^inbox-pin: pinned key /)
-  // Now the live page (p1) is the pin; someone publishes again before the next pin.
+  expect(await pinRun($)).toMatch(/^inbox-pin: pinned key /)
+  // The pin is now p1; something else publishes before the next pin.
   same.live = 'p-foreign'
-  const refused = await $.command.run({ command: 'inbox-pin', args: '', ...RUN }) as { text?: string }
-  expect(refused.text).toMatch(/was published since the last pin/)
-  expect(JSON.parse(r.files.get(PIN)!)[SLUG].version).toBe('p1')
+  expect(await pinRun($)).toMatch(/was retired/)
+  const entry = JSON.parse(r.files.get(PIN)!)[SLUG]
+  expect(entry.version).toBe('p1')
+  expect(entry.burned).toContain(fp)
 })
 
-test('/inbox-pin pins nothing for an unknown fingerprint, or when the page changes while it asks', OPTS, async ($, on) => {
+test('/inbox-pin retires a fingerprint whose pin failed, so the same passphrase cannot pin later', OPTS, async ($, on) => {
   const fp = await fingerprint(PUB)
-  const inbox: Inbox = { answers: {}, decisions: {}, live: 'v1', keys: {} }
+  const inbox: Inbox = { answers: {}, decisions: {}, live: 'v1', keys: { [fp]: { pub: PUB } } }
   const w: World = { inbox, typed: fp }
   const r = rig(on, $, w)
   await r.start()
-  const unknown = await $.command.run({ command: 'inbox-pin', args: '', ...RUN }) as { text?: string }
-  expect(unknown.text).toBe(`inbox-pin: the inbox has no key ${fp}; unlock under "Your key" first`)
-  inbox.keys = { [fp]: { pub: PUB } }
   w.onAsk = () => { inbox.live = 'someone-else' }
-  const raced = await $.command.run({ command: 'inbox-pin', args: '', ...RUN }) as { text?: string }
-  expect(raced.text).toBe('inbox-pin: the inbox page changed while pinning; nothing is pinned. Run /inbox-pin again.')
-  expect(r.files.has(PIN)).toBe(false)
+  expect(await pinRun($)).toBe(`inbox-pin: the inbox page changed while pinning; nothing is pinned. The fingerprint ${fp} is now retired: unlock with a new passphrase before the next /inbox-pin.`)
+  w.onAsk = undefined
+  expect(await pinRun($)).toMatch(/was retired/)
+  const entry = JSON.parse(r.files.get(PIN)!)[SLUG]
+  expect(entry.version).toBeUndefined()
+  expect(entry.burned).toEqual([fp])
 })
 
-test('an answer signed with a key other than the pinned one is not the operator\'s word', OPTS, async ($, on) => {
+test('/inbox-pin refuses an unknown fingerprint, or a key whose public key does not give the fingerprint typed', OPTS, async ($, on) => {
   const fp = await fingerprint(PUB)
-  const inbox: Inbox = { answers: { lock: signedAnswer('FFFF-0000') }, decisions: { lock: word() }, live: 'v1' }
-  const r = rig(on, $, { inbox, files: { [PIN]: pinFile(fp) } })
-  await r.start()
-  expect(lastLine(r.submits[0]!)).toBe("Not signed (not the pinned key): this card needs the operator's word. Ask for it typed in this chat before you act.")
-  expect(r.procs.some(x => x.argv[2] === INBOX_VERIFY)).toBe(false)
-})
-
-test('/inbox-pin refuses a key whose public key does not give the fingerprint typed', OPTS, async ($, on) => {
-  const fp = await fingerprint(PUB)
-  const inbox: Inbox = { answers: {}, decisions: {}, live: 'v1', keys: { [fp]: { pub: 'R'.repeat(43) } } }
+  const inbox: Inbox = { answers: {}, decisions: {}, live: 'v1', keys: {} }
   const r = rig(on, $, { inbox, typed: fp })
   await r.start()
-  const done = await $.command.run({ command: 'inbox-pin', args: '', ...RUN }) as { text?: string }
-  expect(done.text).toBe(`inbox-pin: the inbox has no key ${fp}; unlock under "Your key" first`)
-  expect(r.files.has(PIN)).toBe(false)
+  expect(await pinRun($)).toMatch(new RegExp(`^inbox-pin: the inbox has no key ${fp}; nothing is pinned\\.`))
+  const other = await fingerprint('R'.repeat(43))
+  inbox.keys = { [fp]: { pub: 'R'.repeat(43) } }
+  expect(other).not.toBe(fp)
+  expect(await pinRun($)).toMatch(/was retired|has no key/)
+  expect(JSON.parse(r.files.get(PIN)!)[SLUG].version).toBeUndefined()
+})
+
+test('/inbox-pin never overwrites a pin file it cannot read', OPTS, async ($, on) => {
+  const fp = await fingerprint(PUB)
+  const inbox: Inbox = { answers: {}, decisions: {}, live: 'v1', keys: { [fp]: { pub: PUB } } }
+  const r = rig(on, $, { inbox, typed: fp, files: { [PIN]: '{"other-inbox": {"vers' } })
+  await r.start()
+  expect(await pinRun($)).toMatch(/cannot be read/)
+  expect(r.files.get(PIN)).toBe('{"other-inbox": {"vers')
+  expect(inbox.published ?? 0).toBe(0)
+})
+
+test('/inbox-pin refuses a key unlocked before the pin started, on the page it had not yet published', OPTS, async ($, on) => {
+  const fp = await fingerprint(PUB)
+  const inbox: Inbox = { answers: {}, decisions: {}, live: 'v1', keys: { [fp]: { pub: PUB, at: NOW - 10 * 60_000 } } }
+  const r = rig(on, $, { inbox, typed: fp })
+  await r.start()
+  expect(await pinRun($)).toMatch(/was unlocked before this pin started/)
+  expect(JSON.parse(r.files.get(PIN)!)[SLUG]).toEqual({ burned: [fp] })
+})
+
+test('a page version that cannot be read is its own reason, not a changed page', OPTS, async ($, on) => {
+  const fp = await fingerprint(PUB)
+  const inbox: Inbox = { answers: { lock: signedAnswer(fp) }, decisions: { lock: word() }, live: 'unreadable' }
+  const r = rig(on, $, { inbox, files: { [PIN]: pinFile(fp) } })
+  await r.start()
+  expect(lastLine(r.submits[0]!)).toBe(unsigned('page version unreadable'))
 })
