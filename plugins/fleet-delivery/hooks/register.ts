@@ -6,7 +6,8 @@
 // Fences: never asUser (the model must read a delivery as the plugin's, not
 // the person's words); no $.permission or tool-approval calls; no network;
 // writes only the plugin's own state, the seat's log file (through
-// a generation-specific temp file), its admission tickets in state/admit/<seat>/, its native marker
+// a generation-specific temp file), runtime/admission.lock and runtime/admission.unresolved
+// beside it, its admission tickets in state/admit/<seat>/, its native marker
 // state/native/<seat>.json in the shared Room (0.4.0), and the moves of a Room file between inbox/<seat>/, claimed/<seat>/
 // (the claim) and processed/<seat>/ (delivered or dead); reads the
 // plugin's store once, for the 0.1.0 ledger import, then deletes that key. Host
@@ -370,6 +371,94 @@ type Loaded = { text: string; lifecycle?: true; urgent?: true }
 // urgent mail passes it only before the clear is submitted. Everything else waits.
 const passesFreeze = (freeze: Freeze, loaded: Loaded) =>
   freeze.reason === 'supervisor-hold' && (loaded.lifecycle === true || (loaded.urgent === true && freeze.preSubmit))
+
+// The admission lock: the final hold re-read and the submit are one admission
+// against a refresh owner that arms clear_intent under the same lock. Created
+// with ifVersion 0 before the re-read, removed at its own version when the
+// submit settles or ADMISSION_HOLD_MS after it was stamped, whichever is first.
+// A lock past its deadline_at belongs to a dead holder and is taken over with
+// a write at the version seen. A submit still unsettled when the hold ends
+// leaves admission.unresolved {id, at} until it settles; a refresh owner arms
+// no clear_intent while that file is younger than TURN_WAIT_MS + MAX_TICK_MS.
+// Cost with no refresh cycle active: one conditional create and one
+// conditional remove per admission (a re-read slower than the hold adds one
+// conditional write); submits, order and ledger are unchanged.
+export const ADMISSION_HOLD_MS = 20_000
+const ADMISSION_DEADLINE_MS = 25_000
+const lockPath = (w: Where) => `${w.memory}/runtime/admission.lock`
+const unresolvedPath = (w: Where) => `${w.memory}/runtime/admission.unresolved`
+type AdmissionLock = { expired: boolean; renew: () => Promise<boolean>; release: () => Promise<void>; hold: (submit: Promise<unknown>) => void }
+
+// The lock, or why it was not taken.
+async function takeLock($: $, w: Where, id: string): Promise<AdmissionLock | string> {
+  const file = lockPath(w)
+  const at = (ms: number) => new Date(ms).toISOString()
+  let version = 0
+  let pending: Promise<unknown> | undefined
+  let released = false
+  let timer: Timer | undefined
+  // Writes the lock over `from` with a fresh deadline. The hold starts before
+  // the write, so a slow write shortens it and it never outlasts deadline_at.
+  const stamp = async (from: number) => {
+    const now = await $.clock.now()
+    timer?.cancel()
+    timer = undefined
+    lock.expired = false
+    // No clock to bound the hold: a submit writes the marker at once.
+    try { timer = $.clock.after(ADMISSION_HOLD_MS, () => void expire()) } catch {}
+    const body = JSON.stringify({ holder: 'fleet-delivery', id, stage: 'submit', acquired_at: at(now), deadline_at: at(now + ADMISSION_DEADLINE_MS) })
+    const held = await $.fs.write(file, body, { ifVersion: from }).catch((error: unknown) => { timer?.cancel(); throw error })
+    // An engine without conditional writes answers nothing: fail closed, and say why.
+    if (typeof held?.isSet !== 'boolean') {
+      timer?.cancel()
+      throw new Error('this Claude Code has no conditional $.fs.write; update it')
+    }
+    if (held.isSet) version = held.version
+    else timer?.cancel()
+    return held.isSet
+  }
+  const lock: AdmissionLock = {
+    expired: false,
+    // Still at our version, nobody took it over, so the re-read still stands.
+    renew: async () => (await stamp(version)) && !lock.expired,
+    release: async () => {
+      if (released) return
+      released = true
+      timer?.cancel()
+      await $.fs.remove(file, { ifVersion: version }).catch(() => {})
+    },
+    hold: submit => {
+      pending = submit
+      void submit.then(lock.release, lock.release)
+      if (!timer) void expire()
+    },
+  }
+  // The hold ended. Before a submit, the tick renews or defers; during one,
+  // the marker is written before the lock is removed.
+  const expire = async () => {
+    lock.expired = true
+    if (!pending || released) return
+    const marker = unresolvedPath(w)
+    try {
+      const text = JSON.stringify({ id, at: await iso($) })
+      let mark = await $.fs.write(marker, text, { ifVersion: 0 })
+      if (!mark.isSet) mark = await $.fs.write(marker, text, { ifVersion: mark.version })
+      // Removed at the version written, so a newer unsettled submit's marker stays.
+      const clear = () => mark.isSet ? $.fs.remove(marker, { ifVersion: mark.version }).then(() => {}, () => {}) : undefined
+      void pending.then(clear, clear)
+    } catch (error) {
+      try { $.ui.log(`fleet-delivery: ${id} is unsettled after ${ADMISSION_HOLD_MS / 1000} s and ${marker} could not be written (${clean((error as Error)?.message, 120)})`) } catch {}
+    }
+    await lock.release()
+  }
+  if (await stamp(0)) return lock
+  // Held. An unreadable body (a torn write) gets its deadline from its mtime.
+  const seen = await $.fs.stat(file)
+  let deadline = seen.mtimeMs + ADMISSION_DEADLINE_MS
+  try { deadline = Date.parse(JSON.parse(await $.fs.read(file)).deadline_at) || deadline } catch {}
+  if (!seen.version || (await $.clock.now()) <= deadline) return `held until ${at(deadline)}`
+  return (await stamp(seen.version)) ? lock : 'taken over by another holder'
+}
 
 async function hasJobScript($: $, w: Where): Promise<boolean> {
   if (jobScript === 'unchecked') {
@@ -1673,14 +1762,27 @@ async function tick($: $, start = lastTickAt): Promise<void> {
       // submitted yet, so the outcome is known, and the attempt count goes back to what it was (a deferral is not
       // a try against RETRY_CAP, as at the queue level): record the deferral over our own `submitting` line
       // (never an unresolved outcome) and put the file back in inbox/ for the next tick.
+      // The admission lock spans that re-read and the submit (see takeLock). A lock held
+      // by a live holder, or one that cannot be taken, defers the same way.
       flight.stage = 'holds'
-      const recheck = await cycleHold($, w)
-      const refreeze = recheck ? null : await supervisorHold($, w)
-      const blocked = recheck ? 'refresh-hold' : refreeze && !passesFreeze(refreeze, loaded) ? refreeze.reason : null
-      if (blocked) {
+      const lock = await takeLock($, w, item.id).catch((error: unknown) => clean((error as Error)?.message, 120) || 'lock call failed')
+      if (typeof lock === 'string') {
         flight.stage = 'record'
         await removeTicket()
-        await defer(blocked, recheck ?? undefined)
+        await defer('admission-locked', lock)
+        return
+      }
+      const recheck = await cycleHold($, w)
+      const refreeze = recheck ? null : await supervisorHold($, w)
+      const held = recheck ? 'refresh-hold' : refreeze && !passesFreeze(refreeze, loaded) ? refreeze.reason : null
+      // A re-read that outlived the hold stands only while the lock is still at our version.
+      const lost = !held && lock.expired && !(await lock.renew().catch(() => false))
+      const blocked = held ?? (lost ? 'admission-locked' : null)
+      if (blocked) {
+        flight.stage = 'record'
+        await lock.release()
+        await removeTicket()
+        await defer(blocked, recheck ?? (lost ? 'lock lost during the hold re-read' : undefined))
         return
       }
       let submit!: ReturnType<$['prompt']['submit']>
@@ -1695,9 +1797,12 @@ async function tick($: $, start = lastTickAt): Promise<void> {
           attemptState.sent = true
           submit = $.prompt.submit({ text: loaded.text })
           submit.then(takeAnswer, takeAnswer)
+          lock.hold(submit)
           return submit
         }, flight)
       } catch (error) {
+        // Only a submit that never started leaves the lock to this path.
+        if (!attemptState.sent) await lock.release()
         if (error instanceof Superseded) throw error
         try {
           await rejected(answer)
@@ -1870,8 +1975,9 @@ function noteStall($: $, flight: Deadline | undefined): void {
 // The undocumented cases (a permission prompt, plan mode, a draft in the
 // box): submit one harmless marker after a delay the operator uses to put
 // the session in that state, and log what happened. Ignores the owner
-// switch, the refresh hold and the composer check on purpose: it is the
-// operator's own act. Its lines are log-only, never ledger entries.
+// switch, the refresh hold, the admission lock and the composer check on
+// purpose: it is the operator's own act and carries no Room input. Its lines
+// are log-only, never ledger entries.
 async function probe($: $, w: Where): Promise<void> {
   const id = `probe:${await $.clock.now()}`
   const startedAt = await $.clock.now()

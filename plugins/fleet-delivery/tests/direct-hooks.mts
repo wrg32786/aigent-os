@@ -6,13 +6,35 @@ import type { On, PromptSubmitResult, Hook, CatchHandler, EngineInterface } from
 import { MOVE, OWNER_PID, PID_DEAD, UNLINK, WRITE, pointerText } from '../hooks/register.ts'
 
 import {
-  ROOT, ROOM, LOG, CYCLE, INBOX, PROCESSED, CLAIMED, RENAME, CONFIGURED,
-  line, envelope, ENVELOPE, READY, TURN, A_POINTER, asPeerPrompt,
+  ROOT, ROOM, LOG, CYCLE, LOCK, UNSETTLED, INBOX, PROCESSED, CLAIMED, RENAME, CONFIGURED,
+  line, envelope, ENVELOPE, IDLE, READY, TURN, A_POINTER, asPeerPrompt,
 } from './fixtures.ts'
 
 type Entries = Record<string, { status: string }>
 
 let directModuleId = 0
+
+// $.fs writes and removes over a fixture's file map, with ifVersion as the engine answers it
+// (the admission lock): a file the fixture seeded stands at 1, each write takes the next number.
+function versioned(files: Map<string, string>) {
+  const versions = new Map<string, number>()
+  let seq = 1
+  const version = (p: string) => (files.has(p) ? versions.get(p) ?? 1 : 0)
+  return {
+    version,
+    write: async (p: string, text: string, options?: { ifVersion?: number }) => {
+      if (options?.ifVersion !== undefined && options.ifVersion !== version(p)) return { isSet: false, version: version(p) }
+      files.set(p, text)
+      versions.set(p, ++seq)
+      return options?.ifVersion === undefined ? undefined : { isSet: true, version: seq }
+    },
+    remove: async (p: string, options?: { ifVersion?: number }) => {
+      if (options?.ifVersion !== undefined && options.ifVersion !== version(p)) return { isDeleted: false, version: version(p) }
+      files.delete(p)
+      return { isDeleted: true, version: 0 }
+    },
+  }
+}
 
 test('FENCE H: a dropped catch replay releases only its admits, preserving a quoted pointer on a copied event', async () => {
   // Drive the actual registered hook and catch directly so a post-next failure
@@ -31,6 +53,7 @@ test('FENCE H: a dropped catch replay releases only its admits, preserving a quo
     return { catch: (handler: typeof recover) => { if (name === 'prompt.submit') recover = handler } }
   }) as unknown as On, CONFIGURED.options)
   const files = new Map(Object.entries(READY))
+  const cas = versioned(files)
   const slots = new Map<string, { value: unknown; version: number }>()
   const delivered: string[] = []
   let tickAgain = () => {}
@@ -40,8 +63,9 @@ test('FENCE H: a dropped catch replay releases only its admits, preserving a quo
     fs: {
       exists: async (p: string) => files.has(p) || isDir(p),
       read: async (p: string) => { if (!files.has(p)) throw new Error('ENOENT'); return files.get(p)! },
-      write: async (p: string, text: string) => { files.set(p, text) },
-      stat: async (p: string) => { if (!files.has(p) && !isDir(p)) throw new Error('ENOENT'); return { kind: isDir(p) ? 'dir' : 'file', size: files.get(p)?.length ?? 0, mtimeMs: 0, isLink: false } },
+      write: cas.write,
+      remove: cas.remove,
+      stat: async (p: string) => { if (!files.has(p) && !isDir(p)) throw new Error('ENOENT'); return { kind: isDir(p) ? 'dir' : 'file', size: files.get(p)?.length ?? 0, mtimeMs: 0, isLink: false, version: cas.version(p) } },
       list: async (p: string) => [...files.keys()].filter(file => file.startsWith(`${p}/`) && !file.slice(p.length + 1).includes('/')).map(file => ({ name: file.slice(p.length + 1), kind: 'file' })),
     },
     env: { get: async () => undefined },
@@ -129,6 +153,7 @@ async function round18(minutes = 0.05) {
   let timerId = 0
   const flush = async () => { for (let i = 0; i < 1000; i++) await Promise.resolve() }
   const files = new Map(Object.entries(READY))
+  const cas = versioned(files)
   const slots = new Map<string, { value: unknown; version: number }>()
   const delivered: string[] = []
   let tickAgain = () => {}
@@ -147,8 +172,9 @@ async function round18(minutes = 0.05) {
     fs: {
       exists: async (p: string) => files.has(p) || isDir(p),
       read: async (p: string) => { if (!files.has(p)) throw new Error('ENOENT'); return files.get(p)! },
-      write: async (p: string, text: string) => { files.set(p, text) },
-      stat: async (p: string) => { if (!files.has(p) && !isDir(p)) throw new Error('ENOENT'); return { kind: isDir(p) ? 'dir' : 'file', size: files.get(p)?.length ?? 0, mtimeMs: 0, isLink: false } },
+      write: cas.write,
+      remove: cas.remove,
+      stat: async (p: string) => { if (!files.has(p) && !isDir(p)) throw new Error('ENOENT'); return { kind: isDir(p) ? 'dir' : 'file', size: files.get(p)?.length ?? 0, mtimeMs: 0, isLink: false, version: cas.version(p) } },
       list: async (p: string) => [...files.keys()].filter(file => file.startsWith(`${p}/`) && !file.slice(p.length + 1).includes('/')).map(file => ({ name: file.slice(p.length + 1), kind: 'file' })),
     },
     env: { get: async () => undefined },
@@ -216,7 +242,8 @@ async function round18(minutes = 0.05) {
     await flush()
     assert.equal(status(), 'submitting')
   }
-  return { engine, files, windows, flush, advance, turnStart, turnEnd, status, pendingLeg, submit, recover, next, tick: () => tickAgain(), timers, enter: (value: PromptSubmitResult) => enter(value), reject: (error: Error) => reject(error), end: () => end(engine, { sessionId: 'alpha-sid', reason: 'clear' } as never, next as never) }
+  const held = (id: string) => (slots.get('ledger')?.value as Record<string, Record<string, { status: string; attempts?: number }>>)?.alpha?.[id]
+  return { engine, files, delivered, held, windows, flush, advance, turnStart, turnEnd, status, pendingLeg, submit, recover, next, tick: () => tickAgain(), timers, enter: (value: PromptSubmitResult) => enter(value), reject: (error: Error) => reject(error), end: () => end(engine, { sessionId: 'alpha-sid', reason: 'clear' } as never, next as never) }
 }
 
 // Run teardown even for the final direct-hook test and when an assertion fails.
@@ -532,4 +559,167 @@ for (const identical of [false, true]) round18Test(`round22 cap: overflow never 
   for (let i = 0; i < 65 && !h.files.has(`${PROCESSED}/${identical ? 'a.json' : 'cap64.json'}`); i++) { h.tick(); await h.flush() }
   assert.equal(h.files.has(`${PROCESSED}/${identical ? 'a.json' : 'cap64.json'}`), true)
   if (!identical) assert.equal(h.files.has(`${PROCESSED}/cap0.json`), true)
+})
+
+// The admission lock (review finding 10). The other side of the protocol, a refresh owner
+// arming a clear: take <memory root>/runtime/admission.lock create-only, persist clear_intent
+// under it, remove it. It never waits for the lock.
+const T0 = Date.parse('2026-10-07T18:30:00Z')
+const ARMED = JSON.stringify({ state: 'idle', clear_intent: { at: '2026-10-07T18:30:00.000Z' }, hold: null })
+const ownerLock = (deadline: number) => JSON.stringify({ holder: 'refresh-owner', id: 'cycle', stage: 'arm', acquired_at: new Date(deadline - 25_000).toISOString(), deadline_at: new Date(deadline).toISOString() })
+async function armClear(fs: { write: EngineInterface['fs']['write']; remove: EngineInterface['fs']['remove'] }, files: Map<string, string>) {
+  const taken = await fs.write(LOCK, ownerLock(T0 + 25_000), { ifVersion: 0 })
+  if (!taken.isSet) return false
+  files.set(CYCLE, ARMED)
+  await fs.remove(LOCK, { ifVersion: taken.version })
+  return true
+}
+const settled = async (h: Awaited<ReturnType<typeof round18>>) => { await h.flush(); await h.flush() }
+
+round18Test('admission lock: a refresh owner arming at any await point of a tick never has mail enter after its clear_intent', async () => {
+  let point = 0
+  for (let fired = true; fired; ) {
+    const h = await round18()
+    const fs = { write: h.engine.fs.write, remove: h.engine.fs.remove }
+    const events: string[] = []
+    let calls = 0
+    fired = false
+    const target = ++point
+    const surfaces: Record<string, string[]> = { fs: ['exists', 'read', 'write', 'remove', 'stat', 'list'], clock: ['now'], state: ['get', 'set'], process: ['run'], prompt: ['read'] }
+    for (const [noun, verbs] of Object.entries(surfaces)) for (const verb of verbs) {
+      const host = (h.engine as unknown as Record<string, Record<string, (...args: unknown[]) => Promise<unknown>>>)[noun]!
+      const real = host[verb]!
+      host[verb] = async (...args: unknown[]) => {
+        if (++calls === target) {
+          fired = true
+          if (await armClear(fs, h.files)) events.push('armed')
+        }
+        return real(...args)
+      }
+    }
+    const submit = h.engine.prompt.submit
+    h.engine.prompt.submit = (e => { events.push('submit'); return submit(e) }) as typeof submit
+    await h.turnEnd('other')
+    await settled(h)
+    const armed = events.indexOf('armed')
+    assert.ok(armed === -1 || !events.slice(armed).includes('submit'), `await point ${target}: ${events.join(' ')}`)
+  }
+  // Every point was tried: the last run had fewer calls than its target.
+  assert.ok(point > 20)
+})
+
+round18Test('admission lock: a refresh owner cannot take the lock while delivery holds it', async () => {
+  const h = await round18()
+  const fs = { write: h.engine.fs.write, remove: h.engine.fs.remove }
+  let lockAtSubmit: string | undefined
+  let ownerArmed: boolean | undefined
+  const submit = h.engine.prompt.submit
+  h.engine.prompt.submit = (async (e: { text: string }) => {
+    lockAtSubmit = h.files.get(LOCK)
+    ownerArmed = await armClear(fs, h.files)
+    return submit(e as never)
+  }) as typeof submit
+  await h.turnEnd('other')
+  await settled(h)
+  assert.equal(ownerArmed, false)
+  assert.equal(JSON.parse(lockAtSubmit!).holder, 'fleet-delivery')
+  assert.equal(h.files.get(CYCLE), IDLE)
+  assert.equal(h.held('room:alpha:a.json')?.status, 'submitted')
+  // Released once the submit settled: the owner can arm now.
+  assert.equal(h.files.has(LOCK), false)
+  assert.equal(await armClear(fs, h.files), true)
+})
+
+round18Test('admission lock: a lock past its deadline_at is taken over and the item submitted', async () => {
+  const h = await round18()
+  h.files.set(LOCK, ownerLock(T0 - 1))
+  const writes: string[] = []
+  const write = h.engine.fs.write
+  h.engine.fs.write = (async (p: string, text: string, options?: { ifVersion: number }) => {
+    const answer = await write(p, text, options as { ifVersion: number })
+    if (p === LOCK) writes.push(`${options?.ifVersion} ${answer.isSet}`)
+    return answer
+  }) as typeof write
+  await h.turnEnd('other')
+  await settled(h)
+  assert.equal(h.delivered.length, 1)
+  assert.equal(h.held('room:alpha:a.json')?.status, 'submitted')
+  // The dead holder's lock (version 1) was taken over, then removed at delivery's version.
+  assert.deepEqual(writes, ['0 false', '1 true'])
+  assert.equal(h.files.has(LOCK), false)
+})
+
+round18Test('admission lock: a lock a live holder still holds defers the item without a try', async () => {
+  const h = await round18()
+  const lock = ownerLock(T0 + 10_000)
+  h.files.set(LOCK, lock)
+  await h.turnEnd('other')
+  await settled(h)
+  assert.equal(h.delivered.length, 0)
+  assert.equal(h.held('room:alpha:a.json')?.status, 'deferred:admission-locked')
+  assert.equal(h.held('room:alpha:a.json')?.attempts ?? 0, 0)
+  assert.equal(h.files.get(LOCK), lock)
+  assert.equal(h.files.has(`${INBOX}/a.json`), true)
+  // The holder removes its lock: the next tick delivers, as the first try.
+  h.files.delete(LOCK)
+  h.tick()
+  await settled(h)
+  assert.equal(h.delivered.length, 1)
+  assert.equal(h.held('room:alpha:a.json')?.status, 'submitted')
+  assert.equal(h.held('room:alpha:a.json')?.attempts, 1)
+})
+
+round18Test('admission lock: a submit unsettled at 20 s gives up the lock and leaves the unresolved marker until its late answer', async () => {
+  const h = await round18()
+  await h.pendingLeg()
+  assert.equal(h.files.has(LOCK), true)
+  assert.equal(JSON.parse(h.files.get(LOCK)!).id, 'room:alpha:leg.json')
+  await h.advance(20_000 - 1)
+  assert.equal(h.files.has(LOCK), true)
+  assert.equal(h.files.has(UNSETTLED), false)
+  await h.advance(1)
+  assert.equal(h.files.has(LOCK), false)
+  assert.deepEqual(JSON.parse(h.files.get(UNSETTLED)!), { id: 'room:alpha:leg.json', at: new Date(T0 + 20_000).toISOString() })
+  // The submit wait itself is unchanged: unresolved after the turn ends and its window passes.
+  await h.turnEnd('t1')
+  await h.advance(3000)
+  assert.equal(h.status(), 'submitting:unresolved')
+  assert.equal(h.files.has(UNSETTLED), true)
+  h.enter({ text: 'entered' })
+  await settled(h)
+  assert.equal(h.status(), 'submitted')
+  assert.equal(h.files.has(UNSETTLED), false)
+})
+
+// What the ledger holds after the two deliveries below, with or without the lock.
+const ROWS = [
+  'room:alpha:a.json submitting 1 2026-10-07T18:30:00.000Z',
+  'room:alpha:a.json submitted 1 2026-10-07T18:30:00.000Z',
+  'room:alpha:b.json submitting 1 2026-10-07T18:30:00.000Z',
+  'room:alpha:b.json submitted 1 2026-10-07T18:30:00.000Z',
+]
+
+round18Test('admission lock: with no refresh cycle active the ledger is as before, and each admission creates and removes the lock once', async () => {
+  const h = await round18()
+  h.files.set(`${INBOX}/b.json`, envelope('beta', 'second from beta'))
+  const ops: string[] = []
+  const { write, remove } = h.engine.fs
+  h.engine.fs.write = (async (p: string, text: string, options?: { ifVersion: number }) => {
+    if (p === LOCK || p === UNSETTLED) ops.push(`write ${p === LOCK ? 'lock' : 'marker'} ${options?.ifVersion}`)
+    return write(p, text, options as { ifVersion: number })
+  }) as typeof write
+  h.engine.fs.remove = (async (p: string, options?: { ifVersion: number }) => {
+    ops.push(`remove ${p === LOCK ? 'lock' : p}`)
+    return remove(p, options as { ifVersion: number })
+  }) as typeof remove
+  await h.turnEnd('other')
+  await settled(h)
+  h.tick()
+  await settled(h)
+  const rows = h.files.get(LOG)!.split('\n').filter(Boolean).map(raw => JSON.parse(raw.replace(/^\d+ /, '')))
+    .filter(row => String(row.id).startsWith('room:')).map(row => `${row.id} ${row.status} ${row.attempts ?? '-'} ${row.at}${row.detail ? ` ${row.detail}` : ''}`)
+  assert.deepEqual(rows, ROWS)
+  assert.equal(h.delivered.length, 2)
+  assert.equal(h.files.has(LOCK), false)
+  assert.deepEqual(ops, ['write lock 0', 'remove lock', 'write lock 0', 'remove lock'])
 })

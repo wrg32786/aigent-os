@@ -5,7 +5,7 @@ import {
 } from '../tests/fixtures.ts'
 import type { On, PromptSubmitResult, Hook, CatchHandler, EngineInterface } from 'claude-code'
 
-import { MOVE, OWNER_PID, PID_DEAD, UNLINK, WRITE, safeName, renameArgv, ROOM_SEND_TOOL, pointerText, roomFileName, findPointers, pointerOnly, FENCE_VERSION, versionAtLeast } from './register'
+import { ADMISSION_HOLD_MS, MOVE, OWNER_PID, PID_DEAD, UNLINK, WRITE, safeName, renameArgv, ROOM_SEND_TOOL, pointerText, roomFileName, findPointers, pointerOnly, FENCE_VERSION, versionAtLeast } from './register'
 
 const JOB_OWNER = `${ROOT}/.aigent/job-delivery.json`
 const SCRIPT = `${ROOT}/daemons/job-results.mjs`
@@ -13,6 +13,8 @@ const SCRIPT = `${ROOT}/daemons/job-results.mjs`
 // POSIX constants compares equal to what the engine hands the hooks on every platform.
 const norm = (path: string) => path.replace(/\\/g, '/').replace(/^[A-Za-z]:(?=\/)/, '')
 const logTemp = /\/runtime\/mod-delivery-ledger\.[a-z0-9_-]+\.jsonl\.tmp(?:-[a-z0-9]+-[a-z0-9]*-[0-9]+)?$/
+// The admission lock and its unresolved marker, beside the refresh cycle file.
+const admissionFile = /\/runtime\/admission\.(?:lock|unresolved)$/
 
 const WITH_JOBS = { options: { ...CONFIGURED.options, jobSeat: 'alpha' } }
 
@@ -120,7 +122,8 @@ function seat(on: On, world: World = {}) {
     if (name === 'clock.after') {
       const after = args[0] as Hook<'clock.after'>
       return on('clock.after', ($, e, next) => {
-        world.afterMs?.push(e.ms)
+        // The admission lock's hold timer is not a submit window.
+        if (e.ms !== ADMISSION_HOLD_MS) world.afterMs?.push(e.ms)
         return after($, e, next)
       })
     }
@@ -140,6 +143,11 @@ function seat(on: On, world: World = {}) {
   // A folder exists when some file lies under it.
   const dirs = new Set(world.dirs ?? [])
   const isDir = (path: string) => dirs.has(path) || [...files.keys()].some(key => key.startsWith(`${path}/`))
+  // The admission lock and its marker are written and removed only with ifVersion; a file
+  // seeded by a test stands at 1, each write takes the next number.
+  const versions = new Map<string, number>()
+  let versionSeq = 1
+  const versionOf = (path: string) => (files.has(path) ? versions.get(path) ?? 1 : 0)
   on('session.id', () => ({ value: world.sessionId ?? 'alpha-sid' }))
   on('fs.exists', async ($, e) => {
     const path = norm(e.path)
@@ -151,7 +159,7 @@ function seat(on: On, world: World = {}) {
     const path = norm(e.path)
     const text = files.get(path)
     const isLink = (world.links ?? []).includes(path)
-    if (text !== undefined) return { value: { kind: 'file' as const, size: text.length, mtimeMs: 1, isLink } }
+    if (text !== undefined) return { value: { kind: 'file' as const, size: text.length, mtimeMs: 1, isLink, version: versionOf(path) } }
     if (isDir(path)) return { value: { kind: 'dir' as const, size: 0, mtimeMs: 0, isLink } }
     return { deny: 'ENOENT' }
   })
@@ -173,6 +181,15 @@ function seat(on: On, world: World = {}) {
       files.set(norm(e.path), e.text)
       return { value: undefined }
     }
+    if (e.ifVersion !== undefined) {
+      const path = norm(e.path)
+      expect(path).toMatch(admissionFile)
+      const now = versionOf(path)
+      if (e.ifVersion !== now) return { value: { isSet: false, version: now } }
+      files.set(path, e.text)
+      versions.set(path, ++versionSeq)
+      return { value: { isSet: true, version: versionSeq } }
+    }
     // Only the log's temp file: the log itself is replaced by a rename.
     expect(norm(e.path)).toMatch(logTemp)
     await world.beforeLogWrite?.()
@@ -183,6 +200,15 @@ function seat(on: On, world: World = {}) {
     writes.count++
     files.set(norm(e.path), e.text)
     return { value: undefined }
+  })
+  on('fs.remove', ($, e) => {
+    const path = norm(e.path)
+    expect(path).toMatch(admissionFile)
+    expect(e.ifVersion).toBeDefined()
+    const now = versionOf(path)
+    if (e.ifVersion !== now) return { value: { isDeleted: false, version: now } }
+    files.delete(path)
+    return { value: { isDeleted: true, version: 0 } }
   })
   on('fs.list', ($, e) => {
     const dir = `${norm(e.path)}/`
