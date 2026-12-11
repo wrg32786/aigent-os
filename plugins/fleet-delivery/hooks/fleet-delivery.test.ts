@@ -3331,9 +3331,9 @@ for (const failure of ['completion', 'submit']) test(`FENCE J (no stamp): a reje
   await w.clock.advance(15_000)
   await w.clock.settle()
   opts.beforeNow = undefined
-  // For 'submit' the admission lock's renewal (every 10 s while the submit is unsettled) may take
-  // the refusal and retries at its next interval; the submit wait itself samples nothing.
-  if (failure === 'completion') expect(rejected).toBe(true)
+  // For 'submit' the refusal lands on the admission lock's renewal (every 10 s while the submit
+  // is unsettled), which retries 2 s later; the submit wait itself samples nothing.
+  expect(rejected).toBe(true)
   expect(w.held('room:alpha:leg.json')?.status).toBe('submitting')
   enter({ text: 'entered' })
   await w.clock.settle()
@@ -3368,8 +3368,13 @@ for (const clockFailure of ['submit', 'wait']) for (const outcome of ['entry', '
   await w.clock.advance(3000)
   await w.clock.settle()
   // Row J never samples now. On the submit path the admission lock's freshness read right
-  // before the submit takes the refusal and falls back to a write at the lock's version.
-  expect(refused).toBe(clockFailure === 'submit' ? 1 : 0)
+  // before the submit takes the refusal: no clock answer is not fresh, so the item defers untried.
+  if (clockFailure === 'submit') {
+    expect(refused).toBe(1)
+    expect(w.held('room:alpha:leg.json')?.status).toBe('deferred:admission-locked')
+    return
+  }
+  expect(refused).toBe(0)
   opts.beforeNow = undefined
   expect(w.held('room:alpha:leg.json')?.status).toBe('submitting')
   await w.clock.advance(50 * 60_000)

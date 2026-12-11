@@ -388,6 +388,8 @@ const passesFreeze = (freeze: Freeze, loaded: Loaded) =>
 // submit stays unsettled; submits, order and ledger are unchanged.
 export const ADMISSION_RENEW_MS = 10_000
 const ADMISSION_FRESH_MS = 5_000
+// A renewal that throws is tried again this soon, so two throws still land inside deadline_at.
+const ADMISSION_RETRY_MS = 2_000
 const ADMISSION_DEADLINE_MS = 25_000
 const ADMISSION_RENEW_CAP_MS = TURN_WAIT_MS + MAX_TICK_MS
 const lockPath = (w: Where) => `${w.memory}/runtime/admission.lock`
@@ -400,6 +402,8 @@ type LockState = {
   writing?: Promise<boolean>
   // Unsettled submits under the lock: item id and when each was handed over.
   pending: Map<Promise<unknown>, { id: string; at: number }>
+  // deadline_at passed with no renewal confirmed: said once.
+  lapsedSaid?: boolean
 }
 let sharedLock: LockState | undefined
 // An engine without conditional $.fs writes, once found. Said once a session.
@@ -427,10 +431,10 @@ async function takeLock($: $, w: Where, id: string): Promise<AdmissionLock | str
       warnNoConditionalFs($)
       throw new Error(noConditionalFs)
     }
-    state.now = now
     if (held.isSet) {
       state.version = held.version
       state.stampedAt = now
+      state.now = now
     }
     return held.isSet
   }
@@ -447,56 +451,65 @@ async function takeLock($: $, w: Where, id: string): Promise<AdmissionLock | str
   }
   const ids = (state: LockState) => [...state.pending.values()].map(entry => entry.id).join(', ')
   // While a submit under the lock is unsettled, renew it before deadline_at.
-  const keep = (state: LockState) => {
+  const keep = (state: LockState, delay = ADMISSION_RENEW_MS) => {
     if (state.released || state.timer || !state.pending.size) return
     try {
-      state.timer = $.clock.after(ADMISSION_RENEW_MS, () => { state.timer = undefined; void renewHeld(state) })
+      state.timer = $.clock.after(delay, () => { state.timer = undefined; void renewHeld(state) })
     } catch {
       say(`the admission lock cannot be renewed (no clock); it can be taken over 25 s after its stamp with ${ids(state)} unsettled`)
     }
   }
   const renewHeld = async (state: LockState) => {
     if (state.released || !state.pending.size) return
+    let now: number | undefined
     try {
-      const now = await $.clock.now()
-      if ([...state.pending.values()].every(entry => now - entry.at >= ADMISSION_RENEW_CAP_MS)) {
+      const read = await $.clock.now()
+      now = read
+      if ([...state.pending.values()].every(entry => read - entry.at >= ADMISSION_RENEW_CAP_MS)) {
         say(`stopped renewing the admission lock ${ADMISSION_RENEW_CAP_MS / 60_000} min after the submit of ${ids(state)}, still unsettled`)
         return
       }
-      if (!(await renew(state, now))) {
+      if (!(await renew(state, read))) {
         if (!state.released) say(`the admission lock was taken over with ${ids(state)} unsettled; a submit already handed over cannot be stopped`)
         return
       }
     } catch {
-      // A renewal that throws is tried again at the next interval, inside the deadline.
+      // A renewal that throws is tried again soon, inside the deadline; a lapse is said once.
+      if (!state.lapsedSaid && now !== undefined && now - state.stampedAt >= ADMISSION_DEADLINE_MS) {
+        state.lapsedSaid = true
+        say(`the admission lock passed its deadline_at unconfirmed with ${ids(state)} unsettled; another holder may take it over`)
+      }
+      keep(state, ADMISSION_RETRY_MS)
+      return
     }
     keep(state)
   }
   const handle = (state: LockState): AdmissionLock => {
     let done = false
     let held = false
+    // This handle's own last clock read, the start of a submit it hands over.
+    let seenAt = state.stampedAt
     const release = async () => {
       if (done) return
       done = true
       if (--state.users <= 0) await drop(state)
     }
     return {
-      // Right before the entry: by the clock against the stamp, else by a write at its version.
-      // With no clock that write keeps the stamped deadline and proves only that nobody took it over.
+      // Right before the entry: by the clock against the stamp, else by a renewal at its version.
       fresh: async () => {
         if (state.released) return false
         const now = await $.clock.now().catch(() => undefined)
-        if (now !== undefined && now - state.stampedAt < ADMISSION_FRESH_MS) {
-          state.now = now
-          return true
-        }
-        return renew(state, now ?? state.stampedAt)
+        // No clock answer is not fresh: the tick defers and the pointer is held.
+        if (now === undefined) return false
+        seenAt = now
+        if (now - state.stampedAt < ADMISSION_FRESH_MS) return true
+        return renew(state, now)
       },
       // Once a submit is held, only its settlement releases.
       release: () => held ? Promise.resolve() : release(),
       hold: submit => {
         held = true
-        state.pending.set(submit, { id, at: state.now })
+        state.pending.set(submit, { id, at: seenAt })
         const settle = () => { state.pending.delete(submit); return release() }
         void submit.then(settle, settle)
         keep(state)
@@ -512,12 +525,13 @@ async function takeLock($: $, w: Where, id: string): Promise<AdmissionLock | str
   }
   const state: LockState = sharedLock = { file, version: 0, stampedAt: 0, now: 0, released: false, users: 1, pending: new Map() }
   state.ready = (async () => {
-    if (await write(state, 0)) return true
+    const tried = await $.clock.now()
+    if (await write(state, 0, tried)) return true
     // Held. An unreadable body (a torn write) gets its deadline from its mtime.
     const seen = await $.fs.stat(file)
     let deadline = seen.mtimeMs + ADMISSION_DEADLINE_MS
     try { deadline = Date.parse(JSON.parse(await $.fs.read(file)).deadline_at) || deadline } catch {}
-    if (!seen.version || state.now <= deadline) return `held until ${at(deadline)}`
+    if (!seen.version || tried <= deadline) return `held until ${at(deadline)}`
     return (await write(state, seen.version)) ? true : 'taken over by another holder'
   })()
   const ready = await state.ready.catch((error: unknown) => {
@@ -2644,16 +2658,17 @@ async function pointerHold($: $, text: string, matches: RegExpExecArray[], check
         const hold = cycle ?? supervisor?.reason
         if (hold) { release(); return bare ? held(hold) : null }
       }
-      // A session edge can clear the provisional reservation during hold I/O.
+      // The lock must be fresh right before next(e).
+      if (check.lock && !(await check.lock.fresh().catch(() => false))) {
+        release()
+        return bare ? held('admission-locked: the lock was not fresh before entry') : null
+      }
+      // Last, with nothing awaited after it: a session edge during any await above, the
+      // freshness check included, can clear the provisional reservation.
       if (fence && 'admission' in fence && !fence.admission.files.every(file =>
         [...(admissionTurns.get(file) ?? [])].some(binding => binding.token === check.token))) {
         release()
         return bare ? held('pointer binding lost during hold check') : null
-      }
-      // The lock must be fresh right before next(e); the hook awaits no host call after this answer.
-      if (check.lock && !(await check.lock.fresh().catch(() => false))) {
-        release()
-        return bare ? held('admission-locked: the lock was not fresh before entry') : null
       }
       return fence
     } catch (error) { release(); throw error }

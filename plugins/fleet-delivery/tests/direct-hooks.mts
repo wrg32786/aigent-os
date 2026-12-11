@@ -243,7 +243,8 @@ async function round18(minutes = 0.05) {
     assert.equal(status(), 'submitting')
   }
   const held = (id: string) => (slots.get('ledger')?.value as Record<string, Record<string, { status: string; attempts?: number }>>)?.alpha?.[id]
-  return { engine, files, cas, delivered, held, windows, flush, advance, turnStart, turnEnd, status, pendingLeg, submit, recover, next, tick: () => tickAgain(), timers, enter: (value: PromptSubmitResult) => enter(value), reject: (error: Error) => reject(error), end: () => end(engine, { sessionId: 'alpha-sid', reason: 'clear' } as never, next as never) }
+  const edge = () => end(engine, { sessionId: 'alpha-sid', reason: 'clear' } as never, next as never)
+  return { engine, files, cas, delivered, held, windows, flush, advance, turnStart, turnEnd, status, pendingLeg, submit, recover, next, edge, tick: () => tickAgain(), timers, enter: (value: PromptSubmitResult) => enter(value), reject: (error: Error) => reject(error), end: () => end(engine, { sessionId: 'alpha-sid', reason: 'clear' } as never, next as never) }
 }
 
 // Run teardown even for the final direct-hook test and when an assertion fails.
@@ -290,7 +291,11 @@ round18Test('round18 J(c): rejecting now at wait start cannot park a three-hour 
   const now = h.engine.clock.now
   h.engine.fs.read = (async (p: string) => {
     const value = await read(p)
-    if (p === CYCLE && h.status() === 'submitting') h.engine.clock.now = async () => { throw new Error('no now') }
+    if (p === CYCLE && h.status() === 'submitting') {
+      // The freshness read right before the submit answers; the wait start's read is refused.
+      let fresh = true
+      h.engine.clock.now = async () => { if (fresh) { fresh = false; return now() } throw new Error('no now') }
+    }
     return value
   }) as unknown as typeof h.engine.fs.read
   await h.pendingLeg()
@@ -316,8 +321,10 @@ round18Test('round18 J(d): WAIT deadline cannot shorten a completion window', as
   assert.equal(h.status(), 'submitting')
   await h.advance(1)
   assert.equal(h.status(), 'submitting:unresolved')
-  // The admission lock's renewal (every 10 s) runs on while the submit is unsettled.
-  assert.equal([...h.timers.values()].filter(timer => timer.ms !== 10_000).length, 0)
+  // The admission lock's renewal (every 10 s) runs on while the submit is unsettled: one timer, no more.
+  const timers = [...h.timers.values()]
+  assert.equal(timers.filter(timer => timer.ms !== 10_000).length, 0)
+  assert.ok(timers.filter(timer => timer.ms === 10_000).length <= 1, 'at most one renewal timer')
 })
 
 round18Test('round18 J(e): the first ninety-minute window starts at completion', async () => {
@@ -771,8 +778,13 @@ round18Test('admission lock: an unsettled submit keeps the lock renewed, and ren
 round18Test('admission lock: a submit unsettled past deadline_at keeps the lock from an owner, and it is gone once the submit settles', async () => {
   const h = await round18()
   await h.pendingLeg()
+  const seenAtStart = h.cas.version(LOCK)
   await h.advance(30_000)
   assert.equal(ownerArms(h, T0 + 30_000), false)
+  // An owner that ignores deadline_at and tries both writes it could make still misses both:
+  // a create, and a takeover at the version it saw at the start, which the renewals have moved on.
+  assert.equal((await h.cas.write(LOCK, ownerLock(T0 + 55_000), { ifVersion: 0 }))?.isSet, false)
+  assert.equal((await h.cas.write(LOCK, ownerLock(T0 + 55_000), { ifVersion: seenAtStart }))?.isSet, false)
   assert.equal(h.files.get(CYCLE), JSON.stringify({ state: 'idle', clear_intent: null, hold: null }))
   h.enter({ text: 'entered' })
   await settled(h)
@@ -799,7 +811,7 @@ round18Test('admission lock: with two submits unsettled under the lock, the firs
   assert.equal(h.files.has(LOCK), false)
 })
 
-round18Test('admission lock: a renewal write that throws keeps the lock and is tried again at the next interval', async () => {
+round18Test('admission lock: a renewal write that throws keeps the lock and is tried again 2 s later', async () => {
   const h = await round18()
   await h.pendingLeg()
   const write = h.engine.fs.write
@@ -811,9 +823,9 @@ round18Test('admission lock: a renewal write that throws keeps the lock and is t
   await h.advance(10_000)
   assert.equal(h.files.has(LOCK), true)
   assert.equal(lockDeadline(h), iso(T0 + 25_000))
-  await h.advance(10_000)
+  await h.advance(2_000)
   assert.equal(h.files.has(LOCK), true)
-  assert.equal(lockDeadline(h), iso(T0 + 45_000))
+  assert.equal(lockDeadline(h), iso(T0 + 37_000))
   assert.equal(ownerArms(h, T0 + 30_000), false)
 })
 
@@ -887,4 +899,46 @@ round18Test('admission lock: with no refresh cycle active the ledger is as befor
   assert.equal(h.delivered.length, 2)
   assert.equal(h.files.has(LOCK), false)
   assert.deepEqual(ops, ['write lock 0', 'remove lock', 'write lock 0', 'remove lock'])
+})
+
+
+round18Test('admission lock: a session edge during the pointer fence freshness read holds the pointer, not passes it unbound', async () => {
+  const h = await round18()
+  await h.turnStart('t1')
+  const read = h.engine.fs.read
+  const now = h.engine.clock.now
+  // After the fence's hold read, the next clock read is the freshness read right before next(e):
+  // a session edge lands during it and clears the pointer's provisional binding.
+  let armed = false
+  h.engine.fs.read = (async (p: string) => {
+    const value = await read(p)
+    if (p === CYCLE) armed = true
+    return value
+  }) as unknown as typeof h.engine.fs.read
+  h.engine.clock.now = (async () => {
+    if (armed) { armed = false; await h.edge() }
+    return now()
+  }) as typeof now
+  let passed = false
+  const answer = await h.submit(h.engine, { ...asPeerPrompt(A_POINTER), turnId: 't1' }, (async () => { passed = true; return {} }) as never)
+  h.engine.clock.now = now
+  h.engine.fs.read = read
+  assert.equal(passed, false, 'the pointer must not pass with its binding cleared')
+  assert.ok(/pointer binding lost during hold check/.test(JSON.stringify(answer ?? null)), "the pointer is held for its lost binding")
+})
+
+round18Test('admission lock: renewals that keep throwing past deadline_at say so once, with the item id', async () => {
+  const h = await round18()
+  const logs = recordLogs(h)
+  await h.pendingLeg()
+  const write = h.engine.fs.write
+  h.engine.fs.write = (async (p: string, text: string, options?: { ifVersion: number }) => {
+    if (p === LOCK && options?.ifVersion) throw new Error('EBUSY')
+    return write(p, text, options as { ifVersion: number })
+  }) as typeof write
+  await h.advance(40_000)
+  const lapses = logs.filter(text => text.includes('passed its deadline_at unconfirmed'))
+  assert.equal(lapses.length, 1)
+  assert.ok(/leg\.json/.test(lapses[0] ?? ""), "the lapse names the item")
+  h.engine.fs.write = write
 })
