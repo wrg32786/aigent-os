@@ -56,7 +56,7 @@ An answer arrives as a prompt that starts `[AIgent Inbox: decision <id>, rev <n>
 
 `rules/` holds the operator's standing answers, such as "Always yes" for a kind of question.
 
-- A rule answers for them only for work that can be undone.
+- The page offers standing rules only on `fleet` cards, and never on a card that needs the operator's word. A rule answers for them only there, and only for work that can be undone.
 - When a rule answers for them, post the card as usual, then close it at once: `status` `done`, `doneAt`, and `doneNote` set to "answered by your rule: <the rule>". The operator then sees what ran without them.
 - A rule never covers a push, a payment or a public post.
 

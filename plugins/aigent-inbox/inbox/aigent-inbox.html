@@ -151,11 +151,16 @@ function mailboxes() {
     done: { id: "done", name: "Answered", list: done.sort((a, b) => doneAt(b) - doneAt(a)) } };
 }
 
+// An answer is stamped no earlier than its card, unless the card claims a time more than a day ahead.
+function stampFor(d) {
+  const now = Date.now(), posted = num(d.waitingSince, 0);
+  return posted > now + 86400000 ? now : Math.max(now, posted + 1);
+}
 async function save(d, choice, text) {
   if (!db || busy.has(d.id)) return false;
   busy.add(d.id); render();
   try {
-    await db.collection("answers").doc(d.id).set({ decision: d.id, rev: rev(d), q: str(d.q), yes: str(d.yes), seat: str(d.seat), choice, text: text || "", at: Math.max(Date.now(), num(d.waitingSince, 0) + 1), seen: false });
+    await db.collection("answers").doc(d.id).set({ decision: d.id, rev: rev(d), q: str(d.q), yes: str(d.yes), seat: str(d.seat), choice, text: text || "", at: stampFor(d), seen: false });
     return true;
   } catch (e) { toast("Not saved (" + ((e && e.code) || "error") + "). Try again."); return false; }
   finally { busy.delete(d.id); render(); }
@@ -339,7 +344,8 @@ function renderPane(d) {
       send.addEventListener("click", () => { const v = ta.value.trim(); if (v) answer(d, "Reply", v); else ta.focus(); });
       const row = el("div", "acts"); row.append(send); p.append(ta, row);
     }
-    const ruleable = !["ship", "money"].includes(str(d.kind));
+    // Standing rules only on fleet cards; never on a card that needs the operator's word.
+    const ruleable = ["fleet"].includes(str(d.kind)) && d.word !== true;
     if (ruleable) {
       const rl = el("button", "rule", "Don't ask me about this kind again"); rl.type = "button"; rl.disabled = off;
       rl.addEventListener("click", () => { open.rule.has(d.id) ? open.rule.delete(d.id) : open.rule.add(d.id); render(); });
