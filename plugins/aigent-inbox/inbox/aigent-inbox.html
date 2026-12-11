@@ -69,6 +69,9 @@ textarea{width:100%;max-width:68ch;min-height:90px;font:inherit;font-size:16px;p
 .empty{color:var(--mute);padding:40px 20px;text-align:center}
 .note{color:var(--mute);font-size:13px;max-width:68ch;margin-top:26px}
 .state{color:var(--hot);font-size:13px;padding:0 10px 10px}
+.lock{max-width:68ch;padding:12px 14px;border:1px solid var(--hot);border-radius:8px;margin:10px 0 14px}
+.lock .lockmsg{font-weight:600}
+.lock input{width:100%;font-size:16px;padding:10px;border:1px solid var(--line);border-radius:8px;margin:8px 0;background:var(--panel);color:var(--ink)}
 .toast{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(16px + env(safe-area-inset-bottom,0px));background:var(--ink);color:var(--bg);padding:10px 16px;border-radius:10px;font-size:14px;max-width:calc(100% - 32px);z-index:5}
 .chips{display:none}
 @media(max-width:860px){
@@ -112,6 +115,80 @@ let items = [], answers = new Map(), rules = [], files = [];
 let db = null, state = "loading", errCode = "";
 const loaded = { d: false, a: false, r: false, f: false };
 let box = "waiting", sel = null;
+// Signing. A card with word: true needs the operator's word (a push, payment or
+// public post). Its answer is signed with an Ed25519 key derived from a
+// passphrase the operator types each visit; the key lives in this page's memory
+// only and is gone on reload. Agents hold only the public key, pinned by /inbox-pin.
+const SLUG = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(location.hostname.split(".")[0]) ? location.hostname.split(".")[0] : "";
+const PK8 = [0x30, 0x2e, 0x02, 0x01, 0x00, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x04, 0x22, 0x04, 0x20];
+let key = null, pinnedFp = "", unlockFor = null, lockMsg = "";
+const b64u = (bytes) => btoa(String.fromCharCode(...new Uint8Array(bytes))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+const unb64u = (t) => Uint8Array.from(atob(t.replace(/-/g, "+").replace(/_/g, "/") + "===".slice((t.length + 3) % 4)), c => c.charCodeAt(0));
+// The exact text that is signed: the listener rebuilds it from the answer and verifies.
+function signedText(slug, a) {
+  return JSON.stringify([1, slug, a.decision ?? null, a.rev ?? null, a.seat ?? null, a.kind ?? null, a.word === true,
+    a.q ?? null, a.yes ?? null, a.choice ?? null, a.text ?? "", a.at ?? null]);
+}
+async function saltBytes() {
+  const ref = db.collection("meta").doc("salt");
+  const got = await ref.get();
+  if (got.exists && typeof got.data().salt === "string") return unb64u(got.data().salt);
+  const fresh = crypto.getRandomValues(new Uint8Array(16));
+  await ref.set({ salt: b64u(fresh), at: Date.now() });
+  return fresh;
+}
+// The fingerprint /inbox-pin asks for: the first four bytes of SHA-256 over the raw public key.
+async function fingerprintOf(pub) {
+  const h = new Uint8Array(await crypto.subtle.digest("SHA-256", unb64u(pub)));
+  const hex = Array.from(h.slice(0, 4), x => x.toString(16).padStart(2, "0")).join("").toUpperCase();
+  return hex.slice(0, 4) + "-" + hex.slice(4);
+}
+async function unlock(pass) {
+  if (pass.length < 20 || pass.trim().split(/\s+/).length < 4) throw new Error("Use at least four words and 20 characters.");
+  const enc = new TextEncoder();
+  const base = await crypto.subtle.importKey("raw", enc.encode(pass), "PBKDF2", false, ["deriveBits"]);
+  const seed = new Uint8Array(await crypto.subtle.deriveBits({ name: "PBKDF2", salt: await saltBytes(), iterations: 600000, hash: "SHA-256" }, base, 256));
+  const pk8 = new Uint8Array(48); pk8.set(PK8); pk8.set(seed, 16);
+  const pub = (await crypto.subtle.exportKey("jwk", await crypto.subtle.importKey("pkcs8", pk8, { name: "Ed25519" }, true, ["sign"]))).x;
+  const priv = await crypto.subtle.importKey("pkcs8", pk8, { name: "Ed25519" }, false, ["sign"]);
+  seed.fill(0); pk8.fill(0);
+  key = { priv, pub, fp: await fingerprintOf(pub) };
+  try { await db.collection("keys").doc(key.fp).set({ pub, at: Date.now() }); } catch {}
+}
+// The unlock panel: on a card that needs the operator's word, or in "Your key".
+function lockPanel(d) {
+  const w = el("div", "lock");
+  const mismatch = key && pinnedFp && pinnedFp !== key.fp ? " This key does not match the pinned key " + pinnedFp + ", so answers signed with it do not count as your word." : "";
+  if (key) {
+    w.append(el("div", "lockmsg", (d ? "Signing as " : "Your key: ") + key.fp + "." + mismatch));
+    return w;
+  }
+  w.append(el("div", "lockmsg", lockMsg || (d ? "This card needs your word. Unlock with your passphrase to answer it." : "Unlock with your passphrase to see your key's fingerprint.")));
+  const pw = el("input"); pw.type = "password"; pw.autocomplete = "current-password"; pw.placeholder = "Your passphrase";
+  const go = el("button", "y", "Unlock"); go.type = "button"; go.disabled = !db;
+  go.addEventListener("click", async () => {
+    const pass = pw.value;
+    pw.value = "";
+    pw.blur();
+    lockMsg = "Unlocking...";
+    render();
+    window.scrollTo(0, 0);
+    try {
+      await unlock(pass);
+      lockMsg = "";
+      const pending = unlockFor;
+      unlockFor = null;
+      render();
+      if (pending) await answer(pending.d, pending.choice, pending.text);
+    } catch (e) {
+      lockMsg = (e && e.message) || "Could not unlock.";
+      render();
+    }
+  });
+  const acts = el("div", "acts"); acts.append(go);
+  w.append(pw, acts);
+  return w;
+}
 const open = { more: new Set(), reply: new Set(), rule: new Set() };
 const busy = new Set();
 
@@ -158,9 +235,19 @@ function stampFor(d) {
 }
 async function save(d, choice, text) {
   if (!db || busy.has(d.id)) return false;
+  const doc = { decision: d.id, rev: rev(d), q: str(d.q), yes: str(d.yes), seat: str(d.seat), kind: str(d.kind), word: d.word === true, choice, text: text || "", at: stampFor(d), seen: false };
+  if (doc.word) {
+    if (!doc.yes.trim()) { toast("This card has no Yes text, so it cannot be signed. Ask " + str(d.seat) + " to add it."); return false; }
+    if (!SLUG) { toast("Signing needs the inbox's own address: open it from claude.ai."); return false; }
+    if (!key) { unlockFor = { d, choice, text }; render(); window.scrollTo(0, 0); return false; }
+  }
   busy.add(d.id); render();
   try {
-    await db.collection("answers").doc(d.id).set({ decision: d.id, rev: rev(d), q: str(d.q), yes: str(d.yes), seat: str(d.seat), choice, text: text || "", at: stampFor(d), seen: false });
+    if (doc.word) {
+      doc.sig = b64u(await crypto.subtle.sign({ name: "Ed25519" }, key.priv, new TextEncoder().encode(signedText(SLUG, doc))));
+      doc.fp = key.fp;
+    }
+    await db.collection("answers").doc(d.id).set(doc);
     return true;
   } catch (e) { toast("Not saved (" + ((e && e.code) || "error") + "). Try again."); return false; }
   finally { busy.delete(d.id); render(); }
@@ -199,7 +286,7 @@ function boxButton(b, chip) {
 
 function render() {
   const mb = mailboxes();
-  const all = [...mb.out, mb.files, ...mb.seats, ...mb.kinds, mb.done, { id: "rules", name: "Rules", list: rules }];
+  const all = [...mb.out, mb.files, ...mb.seats, ...mb.kinds, mb.done, { id: "rules", name: "Rules", list: rules }, { id: "key", name: "Your key", list: [], count: 0 }];
   const cur = all.find(b => b.id === box) || mb.out[0];
   // Rail
   const bx = document.getElementById("boxes"); bx.textContent = "";
@@ -208,9 +295,10 @@ function render() {
   if (mb.seats.length) { bx.append(el("div", "grp", "By agent")); mb.seats.forEach(b => bx.append(boxButton(b))); }
   if (mb.kinds.length) { bx.append(el("div", "grp", "By kind")); mb.kinds.forEach(b => bx.append(boxButton(b))); }
   bx.append(el("div", "grp", "Filed")); bx.append(boxButton(mb.done)); bx.append(boxButton({ id: "rules", name: "Rules", list: rules }));
+  bx.append(boxButton({ id: "key", name: "Your key", list: [], count: 0 }));
   // Chips (phone)
   const ch = document.getElementById("chips"); ch.textContent = "";
-  [...mb.out, mb.files, ...mb.seats, mb.done, { id: "rules", name: "Rules", list: rules }].forEach(b => ch.append(boxButton(b, true)));
+  [...mb.out, mb.files, ...mb.seats, mb.done, { id: "rules", name: "Rules", list: rules }, { id: "key", name: "Your key", list: [], count: 0 }].forEach(b => ch.append(boxButton(b, true)));
   // State line
   const st = document.getElementById("state");
   st.textContent = state === "ready" ? "" : state === "loading" ? "Loading..." : state === "slow" ? "Can't reach the inbox right now; this may be out of date."
@@ -221,6 +309,11 @@ function render() {
   document.getElementById("lc").textContent = cur.id === "rules" ? rules.length + " standing" : cur.files ? (cur.count ? cur.count + " new of " : "") + cur.list.length : cur.list.length ? cur.list.length + (cur.id === "done" ? " answered" : " waiting") : "";
   const ml = document.getElementById("msgs"); ml.textContent = "";
   if (cur.id === "rules") { renderRules(ml); renderPane(null); return; }
+  if (cur.id === "key") {
+    ml.append(el("p", "empty", "Your passphrase signs answers to cards that need your word. It is never stored: type it once per visit." + (pinnedFp ? " Pinned key: " + pinnedFp + "." : " No key is pinned yet: run /inbox-pin in Claude Code.")));
+    const p = document.getElementById("pane"); p.textContent = ""; p.append(lockPanel(null), foot());
+    return;
+  }
   if (cur.files) { renderFiles(ml, cur); return; }
   if (!cur.list.length) ml.append(el("p", "empty", cur.id === "done" ? "Nothing answered yet." : state === "ready" ? "Nothing waiting here." : ""));
   if (!sel || !cur.list.some(d => d.id === sel)) sel = cur.list[0] ? cur.list[0].id : null;
@@ -229,6 +322,7 @@ function render() {
     const r = el("button", "msg" + (a || closed(d) ? " done" : " unread")); r.type = "button"; r.setAttribute("aria-selected", String(d.id === sel));
     const av = el("span", "av", str(d.seat).slice(0, 1).toUpperCase()); av.style.background = color(d.seat);
     const tags = el("span", "tags");
+    if (d.word === true) tags.append(el("span", "tag hot", "Needs your word"));
     if (d.due) tags.append(el("span", "tag hot", "By " + str(d.due)));
     if (num(d.batch, 0) > 1) tags.append(el("span", "tag", d.batch + " in one"));
     if (isLink(d)) tags.append(el("span", "tag", "Answer on its page"));
@@ -306,7 +400,9 @@ function renderPane(d) {
   const a = answerOf(d);
   const head = el("div", "ph"); const av = el("span", "av", str(d.seat).slice(0, 1).toUpperCase()); av.style.background = color(d.seat);
   const who = el("div"); who.append(el("div", "who", str(d.seat)), el("div", "meta", "Waiting " + ago(d.waitingSince) + (d.due ? " · decide by " + str(d.due) : "") + " · " + (KINDS[str(d.kind)] || "Other")));
-  head.append(av, who); p.append(head, el("h1", null, str(d.q)), el("p", "ctx", str(d.ctx)));
+  head.append(av, who); p.append(head);
+  if (d.word === true && !a && !closed(d) && !isLink(d)) p.append(lockPanel(d));
+  p.append(el("h1", null, str(d.q)), el("p", "ctx", str(d.ctx)));
   if (Array.isArray(d.items)) { const ul = el("ul", "items"); d.items.forEach(i => ul.append(el("li", null, str(i)))); p.append(ul); }
   const off = !db || busy.has(d.id);
   if (closed(d) && !a) {
@@ -323,7 +419,7 @@ function renderPane(d) {
     acts.append(go, done); p.append(acts);
   } else if (a) {
     const box2 = el("div", "answered");
-    box2.append(el("div", null, "You answered: " + str(a.choice) + (a.text ? " “" + str(a.text) + "”" : "")),
+    box2.append(el("div", null, "You answered: " + str(a.choice) + (a.text ? " “" + str(a.text) + "”" : "") + (a.sig ? " · signed " + str(a.fp) : "")),
       el("div", "meta", (a.seen ? "Picked up by " + str(d.seat) : "Not picked up yet") + " · " + ago(a.at) + " ago"));
     if (a.refused) box2.append(el("div", "meta", str(a.refused) === "expired"
       ? "Picked up by " + str(d.seat) + " but not confirmed done within a day. Ask " + str(d.seat) + " before answering again."
@@ -361,7 +457,7 @@ function renderPane(d) {
   }
   p.append(foot());
 }
-function foot() { return el("p", "note", "A Yes here is your go-ahead for work that can be undone, and the agent acts on it without asking again. A push, payment or public post still needs your typed word in that agent's chat, until signed answers ship."); }
+function foot() { return el("p", "note", "A Yes here is your go-ahead for work that can be undone, and the agent acts on it without asking again. On a card marked Needs your word, unlock with your passphrase: your signed answer is your word for that push, payment or public post."); }
 
 render();
 (async () => {
@@ -380,6 +476,7 @@ render();
   db.collection("answers").onSnapshot(liveSnap("a", s => { answers = new Map(rows(s).map(a => [a.id, a])); }), fail);
   db.collection("rules").onSnapshot(liveSnap("r", s => { rules = rows(s); }), fail);
   db.collection("files").onSnapshot(liveSnap("f", s => { files = rows(s); }), fail);
+  db.collection("meta").onSnapshot(s => { const pin = s.docs.find(x => x.id === "pin"); pinnedFp = pin ? str((pin.data() || {}).fp) : ""; render(); }, () => {});
 })();
 }
 </script>

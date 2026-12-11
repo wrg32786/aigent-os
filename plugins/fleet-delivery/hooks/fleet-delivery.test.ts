@@ -5,7 +5,7 @@ import {
 } from '../tests/fixtures.ts'
 import type { On, PromptSubmitResult, Hook, CatchHandler, EngineInterface } from 'claude-code'
 
-import { ADMISSION_RENEW_MS, MOVE, OWNER_PID, PID_DEAD, UNLINK, WRITE, safeName, renameArgv, ROOM_SEND_TOOL, pointerText, roomFileName, findPointers, pointerOnly, FENCE_VERSION, versionAtLeast } from './register'
+import { INBOX_VERIFY, inboxSignedText, ADMISSION_RENEW_MS, MOVE, OWNER_PID, PID_DEAD, UNLINK, WRITE, safeName, renameArgv, ROOM_SEND_TOOL, pointerText, roomFileName, findPointers, pointerOnly, FENCE_VERSION, versionAtLeast } from './register'
 
 const JOB_OWNER = `${ROOT}/.aigent/job-delivery.json`
 const SCRIPT = `${ROOT}/daemons/job-results.mjs`
@@ -26,6 +26,9 @@ type Inbox = {
   decisions: Record<string, Record<string, unknown>>
   // Every call answers as the connector does when it is down.
   down?: boolean
+  // The page's live version, and what the signature check prints.
+  live?: string
+  verify?: string
   // Runs inside the next db_write, before its version check.
   beforeWrite?: () => void
 }
@@ -294,6 +297,7 @@ function seat(on: On, world: World = {}) {
   // documents inside a wrapper tag (db_list one {data, id, version} a line,
   // db_get the document alone), and db_write's {results}.
   const mcpCalls: { tool: string; args: Record<string, unknown> }[] = []
+  const verifies: { argv: string[]; stdin?: string }[] = []
   const wrapDocs = (notice: object, lines: string[]) => ({
     value: { isError: false, content: [{ type: 'text', text: [JSON.stringify(notice), '<untrusted-document-t>', ...lines, '</untrusted-document-t>'].join('\n') }] },
   })
@@ -302,6 +306,9 @@ function seat(on: On, world: World = {}) {
     const inbox = world.inbox
     expect(e.server).toBe('claude-artifacts')
     if (!inbox || inbox.down) return { value: { isError: true, content: [{ type: 'text', text: 'not connected' }] } }
+    if (e.tool === 'get_artifact') {
+      return { value: { isError: false, content: [{ type: 'text', text: JSON.stringify({ version: inbox.live ?? 'v1' }) }] } }
+    }
     if (e.tool === 'db_list') {
       const rows = e.args.collection === 'answers'
         ? Object.entries(inbox.answers).map(([id, a]) => ({ data: a.data, id, version: a.version }))
@@ -328,6 +335,11 @@ function seat(on: On, world: World = {}) {
     throw new Error(`unexpected connector tool ${e.tool}`)
   })
   on('process.run', async ($, e) => {
+    // The inbox signature check: the fixed script, its payload on stdin.
+    if (e.argv[2] === INBOX_VERIFY) {
+      verifies.push({ argv: [...e.argv], stdin: e.init?.stdin })
+      return { value: { exitCode: 0, stdout: world.inbox?.verify ?? 'ok', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
+    }
     // The pid probes are told apart from the Room-file moves and are not in `runs`.
     if (e.argv[2] === OWNER_PID) {
       await world.beforePidProbe?.()
@@ -477,7 +489,7 @@ function seat(on: On, world: World = {}) {
   const beforeRead = (run: () => void) => {
     world.beforeRead = run
   }
-  return { mcpCalls, refused, wipe, pidChecks, onLogRead, setHeld, writes, dirs, sweeps, beforeMove, beforeRead, files, inboxAtSubmit, claimedAtSubmit, processedAtSubmit, runs, moves, logAtMove, store, storeCalls, storeUp, reload, failNext, held, log, box, clock, ledger, lastStatus }
+  return { verifies, mcpCalls, refused, wipe, pidChecks, onLogRead, setHeld, writes, dirs, sweeps, beforeMove, beforeRead, files, inboxAtSubmit, claimedAtSubmit, processedAtSubmit, runs, moves, logAtMove, store, storeCalls, storeUp, reload, failNext, held, log, box, clock, ledger, lastStatus }
 }
 
 const submits = (log: string[]) => log.filter(line => line.startsWith('submit '))
@@ -4392,4 +4404,28 @@ test('inbox: a down connector delivers nothing and writes no inbox line', WITH_I
   await w.turn()
   expect(submits(w.log)).toHaveLength(0)
   expect(w.ledger().some(l => l.id.startsWith('inbox:'))).toBe(false)
+})
+
+test('inbox: a signed answer to a word card, from the pinned key on the pinned page, is delivered as the operator\'s word', { options: { ...WITH_INBOX.options } }, async ($, on) => {
+  const PIN = '/home/op/.aigent/inbox-pin.json'
+  const pin = { [SLUG]: { version: 'v1', pub: 'Q'.repeat(43), fp: 'AB12-CD34', pinnedAt: 1 } }
+  const signed = answer({ kind: 'ship', word: true, sig: 'c2ln', fp: 'AB12-CD34' })
+  const inbox: Inbox = { answers: { lock: signed }, decisions: { lock: decision({ word: true }) }, live: 'v1' }
+  const w = world(on, $, { files: { ...noRoomMail(), [PIN]: JSON.stringify(pin) }, inbox, env: { USERPROFILE: '/home/op' } })
+  await w.turn()
+  const [sent] = submits(w.log)
+  expect(sent!.split('\n')[4]).toBe("Signed with the operator's key AB12-CD34: this answer is the operator's word on this card, a push, payment or public post included.")
+  expect(w.verifies[0]!.argv).toEqual(['node', '-e', INBOX_VERIFY])
+  expect(JSON.parse(w.verifies[0]!.stdin!)).toEqual({ pub: 'Q'.repeat(43), msg: inboxSignedText(SLUG, signed.data), sig: 'c2ln' })
+})
+
+test('inbox: a word card answered on a changed page is delivered as not signed, needing the typed word', { options: { ...WITH_INBOX.options } }, async ($, on) => {
+  const PIN = '/home/op/.aigent/inbox-pin.json'
+  const pin = { [SLUG]: { version: 'v1', pub: 'Q'.repeat(43), fp: 'AB12-CD34', pinnedAt: 1 } }
+  const inbox: Inbox = { answers: { lock: answer({ kind: 'ship', word: true, sig: 'c2ln', fp: 'AB12-CD34' }) }, decisions: { lock: decision({ word: true }) }, live: 'v2' }
+  const w = world(on, $, { files: { ...noRoomMail(), [PIN]: JSON.stringify(pin) }, inbox, env: { USERPROFILE: '/home/op' } })
+  await w.turn()
+  const [sent] = submits(w.log)
+  expect(sent!.split('\n')[4]).toBe("Not signed (inbox page changed since the pin): this card needs the operator's word. Ask for it typed in this chat before you act.")
+  expect(w.verifies).toEqual([])
 })

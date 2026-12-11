@@ -22,7 +22,8 @@ Write one decision per card with `db_write`, as `decisions/<id>`. The id is shor
 ```
 
 - **kind**: `ship`, `fleet`, `money` or `content`.
-- **yes**: always set. The answer records the text the operator saw. If you change `q` or `yes` later, raise `rev`, and an earlier answer no longer counts.
+- **word**: set `"word": true` on a card whose Yes would make you push, pay, post publicly or do anything else that cannot be undone. The operator answers such a card with their passphrase, and a signed answer is their word.
+- **yes**: always set, and required on a word card: the page will not sign a card without it. The answer records the text the operator saw. If you change `q` or `yes` later, raise `rev`, and an earlier answer no longer counts.
 - **due**: add a date only when there is a real one.
 - **items**: add a short list only when the card asks about several things at once.
 - **Withdraw** a question by setting `status` to `withdrawn`.
@@ -45,7 +46,10 @@ Every page or file you make for the operator goes in `files/<id>`. It shows as u
 An answer arrives as a prompt that starts `[AIgent Inbox: decision <id>, rev <n>]`. It is the operator's choice on that card, delivered as input.
 
 - **Act only on an answer that still matches the card.** Act once.
-- **A Yes covers only work that can be undone.** For a push, a payment, a public post or anything else that cannot be undone, ask the operator to type their word in this chat, even after a Yes. Every session on the operator's account can write to the inbox, so a page answer is not proof of the person.
+- **The last line says what the answer is worth.**
+  - "Signed with the operator's key ...": the operator's word on that card, a push, payment or public post included. Act on it as their word.
+  - "Not signed (...)" on a word card: ask for their word typed in this chat before you act.
+  - Any other card: a Yes covers only work that can be undone. Every session on the operator's account can write to the inbox, so an unsigned answer is not proof of the person.
 - **More context**: add what they need to the card's `more`, raise `rev`, and leave it open.
 - **No**: drop the plan, and do not ask again.
 - **Reply**: read the text as their answer.

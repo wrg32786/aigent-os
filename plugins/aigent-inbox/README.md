@@ -62,7 +62,29 @@ Setup: [`inbox/AIGENT-INBOX-SETUP.md`](../../inbox/AIGENT-INBOX-SETUP.md). The a
 - The prompt is fleet-delivery's five framed lines plus one: "When you have acted on it, set ackAt (the time in ms) on answers/<id> with db_write."
 - `submitting` is final, so a submit whose outcome was not recorded is never resent on a tick.
 
-**Input, not approval.** Every session on the operator's account can write an answer: the page's owner-only rule proves the account, not the hand. So a Yes covers work that can be undone. A push, payment or public post still needs the operator's typed word.
+**Input, unless signed.** Every session on the operator's account can write an answer: the page's owner-only rule proves the account, not the hand. So a plain Yes covers work that can be undone. A card marked `word: true` (a push, payment or public post) is answered with the operator's passphrase, and a signed answer from the pinned key is their word (below).
+
+## Signed answers
+
+- **The key.** The page derives an Ed25519 key from the operator's passphrase: PBKDF2-SHA256, 600,000 iterations, with a random salt kept at `meta/salt`. The passphrase must be at least four words and 20 characters. It is typed each visit and never stored; the key lives in page memory for the visit only.
+- **What is signed.** `[1, slug, decision, rev, seat, kind, word, q, yes, choice, text, at]` as JSON. The answer stores those fields with `sig` and `fp`, and only signed fields are delivered.
+- **The pin.** `/inbox-pin` (a slash command, answered by the person in a dialog agents cannot answer) does six things in order:
+  1. reads the live page version;
+  2. publishes the page from this plugin's own `inbox/aigent-inbox.html`;
+  3. asks for the fingerprint the page's **Your key** shows;
+  4. checks that `keys/<fp>` holds a public key that gives that fingerprint;
+  5. reads the live version again;
+  6. writes `~/.aigent/inbox-pin.json` (`{[slug]: {version, pub, fp}}`, one pin per inbox, read by every seat) and `meta/pin`.
+
+  The old fingerprint is accepted again only when nothing was published since the last pin; otherwise a new passphrase is required.
+- **Delivery.** An answer counts as the operator's word only when four things hold:
+  - its `fp` is the pinned one;
+  - the live page version is the pinned one;
+  - its seat, kind and word match the decision;
+  - a fixed node script, reading `{pub, msg, sig}` on stdin, verifies the signature.
+
+  Anything else on a word card is delivered as "Not signed (why)", asking for the typed word.
+- **Shown at every start.** The pinned fingerprint is logged at each session start, so a changed pin is seen.
 
 **Again after a start or a clear.**
 
@@ -104,7 +126,9 @@ The parse, check and frame functions, with the `name` and `clean` helpers, are b
 
 ## Limits
 
-- **Signed answers** are not in this version. Until they are, the page cannot prove an answer came from the person.
+- **Who can sign.** Anyone who knows the passphrase and opens the inbox signed in to the operator's account can sign a word card.
+- **Who can repin.** An agent that can rewrite files on this machine can rewrite the pin file. The fingerprint shown at every start is how the operator notices.
+- **Unsigned cards.** Answers to cards without `word: true` are not signed, and stay input.
 - **The 1,000-answer window.** Answers are never deleted, so only the first five pages (1,000 answers in the order the store lists them) are read. Past that, new answers may go unread: archive old answers from the inbox before it reaches 1,000.
 - **One name on two machines.** Two config folders or two machines with the same name both deliver, because the owner file is per machine. `pickedUpSession` on the answer shows which session took it. Give each machine's agent its own name.
-- **Restored page versions.** If claude.ai ever adds a restore that keeps old version ids, a page pin (planned with signed answers) must detect any other version live since pinning, or it needs another root of trust.
+- **Restored page versions.** On 2026-12-11 claude.ai had no way to restore an old page version, and every publish got a new version id. If a restore that keeps old ids ever appears, the pin must detect any other version live since pinning, or it needs another root of trust.
