@@ -90,11 +90,16 @@ With `db_write` on the slug, set `files/welcome`:
 
 ---
 
-## What a Yes means, for now
+## Signed answers, for pushes, payments and public posts
 
-An answer in the inbox reaches the agent as input. Every agent session on the person's account can write to the inbox, so the page cannot yet prove an answer came from the person.
+Every agent session on the person's account can write to the inbox, so a plain answer cannot prove it came from the person. A plain Yes covers only work that can be undone.
 
-- A Yes covers work that can be undone.
-- A push, a payment or a public post still needs the person's typed word in that agent's chat.
+For cards marked **Needs your word**, the person signs:
 
-Signed answers will lift this.
+1. The person chooses a passphrase: at least four words and 20 characters. It is never stored; it is typed once per visit, and only to answer a card that needs it.
+2. In Claude Code, the person types `/inbox-pin`. It publishes the inbox page from the plugin, then asks the person to reload the inbox, open **Your key**, unlock with the passphrase, and paste the fingerprint it shows. Unlocking before that publish does not count: unlock only when the dialog asks. The model cannot answer that dialog (another plugin could, which is why the pin is also shown at every start).
+
+From then on, a signed answer to a word card is the person's word, and the agent acts on it.
+
+- **If the page is republished.** If the inbox page is ever published again by anything else, signed answers count as unsigned until the person runs `/inbox-pin` again, with a new passphrase.
+- **Only on the inbox itself.** The passphrase is only ever typed into the person's own AIgent Inbox, opened from their own bookmark, never into any page that looks like it.
