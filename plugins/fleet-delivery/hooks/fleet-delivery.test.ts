@@ -5,7 +5,7 @@ import {
 } from '../tests/fixtures.ts'
 import type { On, PromptSubmitResult, Hook, CatchHandler, EngineInterface } from 'claude-code'
 
-import { ADMISSION_HOLD_MS, MOVE, OWNER_PID, PID_DEAD, UNLINK, WRITE, safeName, renameArgv, ROOM_SEND_TOOL, pointerText, roomFileName, findPointers, pointerOnly, FENCE_VERSION, versionAtLeast } from './register'
+import { ADMISSION_RENEW_MS, MOVE, OWNER_PID, PID_DEAD, UNLINK, WRITE, safeName, renameArgv, ROOM_SEND_TOOL, pointerText, roomFileName, findPointers, pointerOnly, FENCE_VERSION, versionAtLeast } from './register'
 
 const JOB_OWNER = `${ROOT}/.aigent/job-delivery.json`
 const SCRIPT = `${ROOT}/daemons/job-results.mjs`
@@ -13,8 +13,8 @@ const SCRIPT = `${ROOT}/daemons/job-results.mjs`
 // POSIX constants compares equal to what the engine hands the hooks on every platform.
 const norm = (path: string) => path.replace(/\\/g, '/').replace(/^[A-Za-z]:(?=\/)/, '')
 const logTemp = /\/runtime\/mod-delivery-ledger\.[a-z0-9_-]+\.jsonl\.tmp(?:-[a-z0-9]+-[a-z0-9]*-[0-9]+)?$/
-// The admission lock and its unresolved marker, beside the refresh cycle file.
-const admissionFile = /\/runtime\/admission\.(?:lock|unresolved)$/
+// The admission lock, beside the refresh cycle file.
+const admissionFile = /\/runtime\/admission\.lock$/
 
 const WITH_JOBS = { options: { ...CONFIGURED.options, jobSeat: 'alpha' } }
 
@@ -122,8 +122,8 @@ function seat(on: On, world: World = {}) {
     if (name === 'clock.after') {
       const after = args[0] as Hook<'clock.after'>
       return on('clock.after', ($, e, next) => {
-        // The admission lock's hold timer is not a submit window.
-        if (e.ms !== ADMISSION_HOLD_MS) world.afterMs?.push(e.ms)
+        // The admission lock's renewal timer is not a submit window.
+        if (e.ms !== ADMISSION_RENEW_MS) world.afterMs?.push(e.ms)
         return after($, e, next)
       })
     }
@@ -143,7 +143,7 @@ function seat(on: On, world: World = {}) {
   // A folder exists when some file lies under it.
   const dirs = new Set(world.dirs ?? [])
   const isDir = (path: string) => dirs.has(path) || [...files.keys()].some(key => key.startsWith(`${path}/`))
-  // The admission lock and its marker are written and removed only with ifVersion; a file
+  // The admission lock is written and removed only with ifVersion; a file
   // seeded by a test stands at 1, each write takes the next number.
   const versions = new Map<string, number>()
   let versionSeq = 1
@@ -2922,8 +2922,10 @@ for (const bare of [false, true]) test(`#126 no clock await separates the final 
   let rechecks = 0
   let clockReads = 0
   opts.afterExists = async path => {
+    // The hold check follows the gate, so a bound admission cannot race a claim there: the
+    // admission lock's freshness read after it is outside the window guarded here.
+    if (path === CYCLE) opts.beforeNow = undefined
     if (path !== `${CLAIMED}/a.json` || ++rechecks !== 1) return
-    opts.afterExists = undefined
     // The former clock await let a claim race the sample and admissionTurns
     // binding. The gate now orders both, and tickOwned identifies prior claims.
     opts.beforeNow = async () => {
@@ -3329,7 +3331,9 @@ for (const failure of ['completion', 'submit']) test(`FENCE J (no stamp): a reje
   await w.clock.advance(15_000)
   await w.clock.settle()
   opts.beforeNow = undefined
-  expect(rejected).toBe(failure === 'completion')
+  // For 'submit' the admission lock's renewal (every 10 s while the submit is unsettled) may take
+  // the refusal and retries at its next interval; the submit wait itself samples nothing.
+  if (failure === 'completion') expect(rejected).toBe(true)
   expect(w.held('room:alpha:leg.json')?.status).toBe('submitting')
   enter({ text: 'entered' })
   await w.clock.settle()
@@ -3363,8 +3367,9 @@ for (const clockFailure of ['submit', 'wait']) for (const outcome of ['entry', '
   if (clockFailure === 'wait') opts.beforeNow = refuse
   await w.clock.advance(3000)
   await w.clock.settle()
-  // Row J never samples now: this refusal remains armed for other clock users.
-  expect(refused).toBe(0)
+  // Row J never samples now. On the submit path the admission lock's freshness read right
+  // before the submit takes the refusal and falls back to a write at the lock's version.
+  expect(refused).toBe(clockFailure === 'submit' ? 1 : 0)
   opts.beforeNow = undefined
   expect(w.held('room:alpha:leg.json')?.status).toBe('submitting')
   await w.clock.advance(50 * 60_000)

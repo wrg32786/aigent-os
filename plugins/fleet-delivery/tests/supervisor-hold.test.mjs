@@ -9,7 +9,7 @@ import { dirname, join } from 'node:path'
 import { test } from 'node:test'
 import { stripTypeScriptTypes } from 'node:module'
 
-const { logLine, UNLINK, MOVE, WRITE, OWNER_PID, PID_DEAD, safeName, ADMISSION_HOLD_MS } = await import('../hooks/register.ts')
+const { logLine, UNLINK, MOVE, WRITE, OWNER_PID, PID_DEAD, safeName, ADMISSION_RENEW_MS } = await import('../hooks/register.ts')
 
 const SEAT = 'testseat'
 const LEG = '[refresh-cycle] Run the fleet resume lifecycle verb now. Load the newest valid capsule.\nROOM-LIFECYCLE resume-done 20260101-0000-aaaaaaaa'
@@ -71,28 +71,17 @@ export const inspection = { tick, pointerHold, findPointers, pointerChecks, mute
   const versions = new Map()
   let versionSeq = 1
   const version = p => (existsSync(p) ? versions.get(p) ?? 1 : 0)
-  // The admission lock's hold timers. They never reach a test's own r.clock.after, which counts
-  // and runs submit windows; they fire with the next injected submit timeout, which stands for
-  // more time passing than the hold.
-  const holds = new Set()
+  // hooks.timeout fires the next submit window at once, never the turn wait. The admission lock's
+  // renewal timers never reach a test's own r.clock.after, which counts and runs submit windows;
+  // this rig does not run them.
   let after = (ms, fn) => {
-    if (hooks.timeout && ms !== 60 * 60_000) {
-      delete hooks.timeout
-      for (const run of holds) { holds.delete(run); queueMicrotask(run) }
-      queueMicrotask(fn)
-    }
+    if (hooks.timeout && ms !== 60 * 60_000) { delete hooks.timeout; queueMicrotask(fn) }
     return { cancel() {} }
   }
   const $ = {
     clock: {
       now: async () => now,
-      get after() {
-        return (ms, fn) => {
-          if (ms !== ADMISSION_HOLD_MS) return after(ms, fn)
-          holds.add(fn)
-          return { cancel() { holds.delete(fn) } }
-        }
-      },
+      get after() { return (ms, fn) => ms === ADMISSION_RENEW_MS ? { cancel() {} } : after(ms, fn) },
       set after(fn) { after = fn },
       every: () => ({ cancel() {} }),
     },

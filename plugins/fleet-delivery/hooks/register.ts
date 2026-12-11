@@ -6,8 +6,7 @@
 // Fences: never asUser (the model must read a delivery as the plugin's, not
 // the person's words); no $.permission or tool-approval calls; no network;
 // writes only the plugin's own state, the seat's log file (through
-// a generation-specific temp file), runtime/admission.lock and runtime/admission.unresolved
-// beside it, its admission tickets in state/admit/<seat>/, its native marker
+// a generation-specific temp file), runtime/admission.lock beside it, its admission tickets in state/admit/<seat>/, its native marker
 // state/native/<seat>.json in the shared Room (0.4.0), and the moves of a Room file between inbox/<seat>/, claimed/<seat>/
 // (the claim) and processed/<seat>/ (delivered or dead); reads the
 // plugin's store once, for the 0.1.0 ledger import, then deletes that key. Host
@@ -375,99 +374,134 @@ const passesFreeze = (freeze: Freeze, loaded: Loaded) =>
 // The admission lock: a final hold read and the submit (or a pointer prompt's
 // hold check and its next(e)) are one admission against a refresh owner that
 // arms clear_intent under the same lock. Created with ifVersion 0 before the
-// read, removed at its own version when the submit settles or ADMISSION_HOLD_MS
-// after it was stamped, whichever is first. This module's own admissions share
-// one lock: they exclude a refresh owner, not each other. A lock past its
-// deadline_at belongs to a dead holder and is taken over with a write at the
-// version seen. A submit still unsettled when the hold ends leaves
-// admission.unresolved {id, at} until it settles; a refresh owner arms no
-// clear_intent while that file is younger than TURN_WAIT_MS + MAX_TICK_MS.
-// Needs Claude Code 2.1.333 or later ($.fs.remove, ifVersion on $.fs.write).
-// Cost with no refresh cycle active: one conditional create and one
-// conditional remove per admission (a read slower than the hold adds one
-// conditional write); submits, order and ledger are unchanged.
-export const ADMISSION_HOLD_MS = 20_000
+// read. Right before the entry the lock must be fresh: stamped under
+// ADMISSION_FRESH_MS ago by the clock, or renewed by a write at its version.
+// While any submit under it is unsettled the lock is renewed every
+// ADMISSION_RENEW_MS against its 25 s deadline_at (a margin of at least 10 s),
+// for at most TURN_WAIT_MS + MAX_TICK_MS after each submit was handed over,
+// and it is removed when the last one settles. This module's own admissions
+// share one lock: they exclude a refresh owner, not each other. A lock past
+// its deadline_at belongs to a dead holder and is taken over with a write at
+// the version seen. Needs Claude Code 2.1.333 or later ($.fs.remove, ifVersion
+// on $.fs.write). Cost with no refresh cycle active: one conditional create
+// and one conditional remove per admission, plus a renewal every 10 s while a
+// submit stays unsettled; submits, order and ledger are unchanged.
+export const ADMISSION_RENEW_MS = 10_000
+const ADMISSION_FRESH_MS = 5_000
 const ADMISSION_DEADLINE_MS = 25_000
+const ADMISSION_RENEW_CAP_MS = TURN_WAIT_MS + MAX_TICK_MS
 const lockPath = (w: Where) => `${w.memory}/runtime/admission.lock`
-const unresolvedPath = (w: Where) => `${w.memory}/runtime/admission.unresolved`
-type AdmissionLock = { readonly expired: boolean; renew: () => Promise<boolean>; release: () => Promise<void>; hold: (submit: Promise<unknown>) => void }
+type AdmissionLock = { fresh: () => Promise<boolean>; release: () => Promise<void>; hold: (submit: Promise<unknown>) => void }
 type LockState = {
-  file: string; version: number; timer?: Timer; expired: boolean; released: boolean; users: number
+  file: string; version: number; stampedAt: number; now: number; timer?: Timer; released: boolean; users: number
   // What taking it answered: true, or why it was not taken.
   ready?: Promise<true | string>
-  // Unsettled submits under the lock, by item id.
-  pending: Map<Promise<unknown>, string>
+  // The write in flight: renewals take turns, and the removal waits for it.
+  writing?: Promise<boolean>
+  // Unsettled submits under the lock: item id and when each was handed over.
+  pending: Map<Promise<unknown>, { id: string; at: number }>
 }
 let sharedLock: LockState | undefined
+// An engine without conditional $.fs writes, once found. Said once a session.
+let noConditionalFs: string | undefined
+let warnedNoConditionalFs = false
+function warnNoConditionalFs($: $): void {
+  if (!noConditionalFs || warnedNoConditionalFs) return
+  warnedNoConditionalFs = true
+  try { $.ui.log(`fleet-delivery: ${noConditionalFs}; delivery holds until Claude Code is updated`) } catch {}
+}
 
 // The lock, or why it was not taken.
 async function takeLock($: $, w: Where, id: string): Promise<AdmissionLock | string> {
+  if (noConditionalFs) return noConditionalFs
   const file = lockPath(w)
   const at = (ms: number) => new Date(ms).toISOString()
-  // Writes the lock over `from` with a fresh deadline. The hold starts before
-  // the write, so a slow write shortens it and it never outlasts deadline_at.
-  const stamp = async (state: LockState, from: number) => {
-    const now = await $.clock.now()
-    state.timer?.cancel()
-    state.timer = undefined
-    state.expired = false
-    // No clock to bound the hold: a submit writes the marker at once.
-    try { state.timer = $.clock.after(ADMISSION_HOLD_MS, () => void expire(state)) } catch {}
+  const say = (text: string) => { try { $.ui.log(`fleet-delivery: ${text}`) } catch {} }
+  // One conditional write of the lock over `from`; only a write that lands moves its state.
+  const write = async (state: LockState, from: number, now?: number) => {
+    now ??= await $.clock.now()
     const body = JSON.stringify({ holder: 'fleet-delivery', id, stage: 'submit', acquired_at: at(now), deadline_at: at(now + ADMISSION_DEADLINE_MS) })
-    const held = await $.fs.write(file, body, { ifVersion: from }).catch((error: unknown) => { state.timer?.cancel(); throw error })
-    // An engine without conditional writes answers nothing: fail closed, and say why.
+    const held = await $.fs.write(file, body, { ifVersion: from })
     if (typeof held?.isSet !== 'boolean') {
-      state.timer?.cancel()
-      throw new Error('this Claude Code has no conditional $.fs.write; 2.1.333 or later is needed')
+      noConditionalFs = 'this Claude Code has no conditional $.fs.write; the admission lock needs 2.1.333 or later'
+      warnNoConditionalFs($)
+      throw new Error(noConditionalFs)
     }
-    if (held.isSet) state.version = held.version
-    else state.timer?.cancel()
+    state.now = now
+    if (held.isSet) {
+      state.version = held.version
+      state.stampedAt = now
+    }
     return held.isSet
   }
+  // Renewals take turns: two at one version would make the second miss.
+  const renew = (state: LockState, now?: number) => state.released ? Promise.resolve(false)
+    : state.writing ??= write(state, state.version, now).finally(() => { state.writing = undefined })
   const drop = async (state: LockState) => {
     if (state.released) return
     state.released = true
     state.timer?.cancel()
     if (sharedLock === state) sharedLock = undefined
+    await state.writing?.catch(() => false)
     await $.fs.remove(file, { ifVersion: state.version }).catch(() => {})
   }
-  // The hold ended. Before a submit, its taker renews or gives up; during
-  // one, the marker is written before the lock is removed.
-  const expire = async (state: LockState) => {
-    state.expired = true
-    if (!state.pending.size || state.released) return
-    const marker = unresolvedPath(w)
+  const ids = (state: LockState) => [...state.pending.values()].map(entry => entry.id).join(', ')
+  // While a submit under the lock is unsettled, renew it before deadline_at.
+  const keep = (state: LockState) => {
+    if (state.released || state.timer || !state.pending.size) return
     try {
-      const text = JSON.stringify({ id: [...state.pending.values()][0], at: await iso($) })
-      let mark = await $.fs.write(marker, text, { ifVersion: 0 })
-      if (!mark.isSet) mark = await $.fs.write(marker, text, { ifVersion: mark.version })
-      // Removed at the version written, so a newer unsettled submit's marker stays.
-      const clear = () => mark.isSet ? $.fs.remove(marker, { ifVersion: mark.version }).then(() => {}, () => {}) : undefined
-      void Promise.allSettled([...state.pending.keys()]).then(clear)
-    } catch (error) {
-      try { $.ui.log(`fleet-delivery: ${[...state.pending.values()].join(', ')} unsettled after ${ADMISSION_HOLD_MS / 1000} s and ${marker} could not be written (${clean((error as Error)?.message, 120)})`) } catch {}
+      state.timer = $.clock.after(ADMISSION_RENEW_MS, () => { state.timer = undefined; void renewHeld(state) })
+    } catch {
+      say(`the admission lock cannot be renewed (no clock); it can be taken over 25 s after its stamp with ${ids(state)} unsettled`)
     }
-    await drop(state)
+  }
+  const renewHeld = async (state: LockState) => {
+    if (state.released || !state.pending.size) return
+    try {
+      const now = await $.clock.now()
+      if ([...state.pending.values()].every(entry => now - entry.at >= ADMISSION_RENEW_CAP_MS)) {
+        say(`stopped renewing the admission lock ${ADMISSION_RENEW_CAP_MS / 60_000} min after the submit of ${ids(state)}, still unsettled`)
+        return
+      }
+      if (!(await renew(state, now))) {
+        if (!state.released) say(`the admission lock was taken over with ${ids(state)} unsettled; a submit already handed over cannot be stopped`)
+        return
+      }
+    } catch {
+      // A renewal that throws is tried again at the next interval, inside the deadline.
+    }
+    keep(state)
   }
   const handle = (state: LockState): AdmissionLock => {
     let done = false
-    const lock: AdmissionLock = {
-      get expired() { return state.expired },
-      // Still at our version, nobody took it over, so the read still stands.
-      renew: async () => !state.released && (await stamp(state, state.version)) && !state.expired,
-      release: async () => {
-        if (done) return
-        done = true
-        if (--state.users <= 0) await drop(state)
+    let held = false
+    const release = async () => {
+      if (done) return
+      done = true
+      if (--state.users <= 0) await drop(state)
+    }
+    return {
+      // Right before the entry: by the clock against the stamp, else by a write at its version.
+      // With no clock that write keeps the stamped deadline and proves only that nobody took it over.
+      fresh: async () => {
+        if (state.released) return false
+        const now = await $.clock.now().catch(() => undefined)
+        if (now !== undefined && now - state.stampedAt < ADMISSION_FRESH_MS) {
+          state.now = now
+          return true
+        }
+        return renew(state, now ?? state.stampedAt)
       },
+      // Once a submit is held, only its settlement releases.
+      release: () => held ? Promise.resolve() : release(),
       hold: submit => {
-        state.pending.set(submit, id)
-        const settle = () => { state.pending.delete(submit); return lock.release() }
+        held = true
+        state.pending.set(submit, { id, at: state.now })
+        const settle = () => { state.pending.delete(submit); return release() }
         void submit.then(settle, settle)
-        if (!state.timer || state.expired) void expire(state)
+        keep(state)
       },
     }
-    return lock
   }
   const live = sharedLock
   if (live && !live.released && live.file === file) {
@@ -476,18 +510,20 @@ async function takeLock($: $, w: Where, id: string): Promise<AdmissionLock | str
     if (ready !== true) return ready ?? 'lock not taken'
     return live.released ? takeLock($, w, id) : handle(live)
   }
-  const state: LockState = sharedLock = { file, version: 0, expired: false, released: false, users: 1, pending: new Map() }
+  const state: LockState = sharedLock = { file, version: 0, stampedAt: 0, now: 0, released: false, users: 1, pending: new Map() }
   state.ready = (async () => {
-    if (await stamp(state, 0)) return true
+    if (await write(state, 0)) return true
     // Held. An unreadable body (a torn write) gets its deadline from its mtime.
     const seen = await $.fs.stat(file)
     let deadline = seen.mtimeMs + ADMISSION_DEADLINE_MS
     try { deadline = Date.parse(JSON.parse(await $.fs.read(file)).deadline_at) || deadline } catch {}
-    if (!seen.version || (await $.clock.now()) <= deadline) return `held until ${at(deadline)}`
-    return (await stamp(state, seen.version)) ? true : 'taken over by another holder'
+    if (!seen.version || state.now <= deadline) return `held until ${at(deadline)}`
+    return (await write(state, seen.version)) ? true : 'taken over by another holder'
   })()
-  const ready = await state.ready.catch((error: unknown) => { state.released = true; throw error }).finally(() => {
-    if (state.released && sharedLock === state) sharedLock = undefined
+  const ready = await state.ready.catch((error: unknown) => {
+    state.released = true
+    if (sharedLock === state) sharedLock = undefined
+    throw error
   })
   if (ready === true) return handle(state)
   state.released = true
@@ -1557,6 +1593,12 @@ async function tick($: $, start = lastTickAt): Promise<void> {
       if (!legs.length) return
       queue = legs
     }
+    // An engine without conditional writes cannot take the admission lock: stop before any claim.
+    if (noConditionalFs) {
+      warnNoConditionalFs($)
+      show(' · engine has no conditional $.fs.write (needs 2.1.333), holding')
+      return
+    }
     if (!ownerPid && config.roomRoot) {
       flight.stage = 'record'
       for (const item of queue) {
@@ -1809,15 +1851,14 @@ async function tick($: $, start = lastTickAt): Promise<void> {
       }
       const recheck = await cycleHold($, w)
       const refreeze = recheck ? null : await supervisorHold($, w)
-      const held = recheck ? 'refresh-hold' : refreeze && !passesFreeze(refreeze, loaded) ? refreeze.reason : null
-      // A re-read that outlived the hold stands only while the lock is still at our version.
-      const lost = !held && lock.expired && !(await lock.renew().catch(() => false))
-      const blocked = held ?? (lost ? 'admission-locked' : null)
-      if (blocked) {
+      const blocked = recheck ? 'refresh-hold' : refreeze && !passesFreeze(refreeze, loaded) ? refreeze.reason : null
+      // The lock must be fresh right before the submit; nothing is awaited after this answer.
+      const fresh = !blocked && await lock.fresh().catch(() => false)
+      if (blocked || !fresh) {
         flight.stage = 'record'
         await lock.release()
         await removeTicket()
-        await defer(blocked, recheck ?? (lost ? 'lock lost during the hold re-read' : undefined))
+        await defer(blocked ?? 'admission-locked', recheck ?? (blocked ? undefined : 'the lock was not fresh before the submit'))
         return
       }
       let submit!: ReturnType<$['prompt']['submit']>
@@ -1836,8 +1877,8 @@ async function tick($: $, start = lastTickAt): Promise<void> {
           return submit
         }, flight)
       } catch (error) {
-        // Only a submit that never started leaves the lock to this path.
-        if (!attemptState.sent) await lock.release()
+        // A no-op once the submit is held; it releases a submit that threw at once.
+        await lock.release()
         if (error instanceof Superseded) throw error
         try {
           await rejected(answer)
@@ -2600,8 +2641,7 @@ async function pointerHold($: $, text: string, matches: RegExpExecArray[], check
     try {
       if (!check.settled && (bare || unread)) {
         const [cycle, supervisor] = await Promise.all([cycleHold($, w), supervisorHold($, w)])
-        const lost = !cycle && !supervisor && lock.expired && !(await lock.renew().catch(() => false))
-        const hold = cycle ?? supervisor?.reason ?? (lost ? 'admission-locked: lock lost during the hold check' : null)
+        const hold = cycle ?? supervisor?.reason
         if (hold) { release(); return bare ? held(hold) : null }
       }
       // A session edge can clear the provisional reservation during hold I/O.
@@ -2609,6 +2649,11 @@ async function pointerHold($: $, text: string, matches: RegExpExecArray[], check
         [...(admissionTurns.get(file) ?? [])].some(binding => binding.token === check.token))) {
         release()
         return bare ? held('pointer binding lost during hold check') : null
+      }
+      // The lock must be fresh right before next(e); the hook awaits no host call after this answer.
+      if (check.lock && !(await check.lock.fresh().catch(() => false))) {
+        release()
+        return bare ? held('admission-locked: the lock was not fresh before entry') : null
       }
       return fence
     } catch (error) { release(); throw error }
@@ -2624,6 +2669,7 @@ export const register: Register = (on, options) => {
 
   on('session.start', async ($, e, next) => {
     resetTurnState('start')
+    warnedNoConditionalFs = false
     warnSubmitTimeout($)
     void begin($)
     pendingRows.add({ id: 'boot', status: 'boot', source: 'fleet-delivery', at: '', detail: `session start ${++bootSequence} (${markerStamp})` })
@@ -2713,9 +2759,14 @@ export const register: Register = (on, options) => {
     }
     // A lock taken for the hold check is held until next(e) settles, or the hold ends.
     const pass = () => {
-      const entered = next(e)
-      lock?.hold(entered)
-      return entered
+      try {
+        const entered = next(e)
+        lock?.hold(entered)
+        return entered
+      } finally {
+        // A no-op once held; it releases a next(e) that threw at once.
+        void lock?.release()
+      }
     }
     if (!admission) return pass()
     // Holds may have spanned a turn completion. Start the release lifetime only

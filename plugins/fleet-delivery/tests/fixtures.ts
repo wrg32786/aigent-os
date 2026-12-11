@@ -9,7 +9,6 @@ export const LOG = `${ROOT}/memory/runtime/mod-delivery-ledger.alpha.jsonl`
 export const OWNER = `${ROOT}/.aigent/delivery-owner.json`
 export const CYCLE = `${ROOT}/memory/runtime/auto-clear-cycle.json`
 export const LOCK = `${ROOT}/memory/runtime/admission.lock`
-export const UNSETTLED = `${ROOT}/memory/runtime/admission.unresolved`
 export const INBOX = `${ROOM}/inbox/alpha`
 export const PROCESSED = `${ROOM}/processed/alpha`
 export const CLAIMED = `${ROOM}/claimed/alpha`
