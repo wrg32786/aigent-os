@@ -5,13 +5,16 @@
 # (daemons/caddy.sh on every prompt, daemons/caddy-detect-new-skill.sh after every Write/Edit) are
 # named in a retired set and dropped on merge. An operator's own hooks are never touched.
 # 2026-12-09: ctx-refresh-sensor, suggest-compact, discipline-check and gateguard joined the set.
+# An entry is retired only when its whole command equals one the installer would itself have written
+# for this root: each shipped shape of each retired hook, rendered by install.sh's own renderer.
+# Anything else that names a retired script is the operator's and is kept with a warning.
 
 set -Eeuo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT INT TERM
-TOTAL=10
+TOTAL=9
 fail() { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
 
 FIXTURE="$WORK/src"
@@ -27,40 +30,40 @@ mkdir -p "$FIXTURE/templates" "$FIXTURE/.claude/rules"
 printf '# Template source\n' > "$FIXTURE/templates/CLAUDE.md"
 printf '# Kernel source\n' > "$FIXTURE/.claude/rules/aigent-os-kernel.md"
 
-# The mergers resolve the settings path to a native path, so on Git Bash the fixture must use one
-# too: a /tmp/... spelling is not this install's path, and the hook would rightly be kept.
+# install.sh renders settings for the physical path of --target (its abspath ends in pwd -P), and the
+# retired list for that same spelling, so an install from before the retirement used it too.
 TARGET="$WORK/target"
 mkdir -p "$TARGET/.claude"
-if command -v cygpath >/dev/null 2>&1; then TARGET="$(cygpath -m "$TARGET")"; fi
+SPELLING="$(cd "$TARGET" && pwd -P)"
 # An install from before the retirement: the retired hooks wired, plus the operator's own hook.
 cat > "$TARGET/.claude/settings.json" <<JSON
 {
   "hooks": {
     "UserPromptSubmit": [
       { "matcher": "", "hooks": [
-        { "type": "command", "command": "bash \"$TARGET/daemons/caddy.sh\"", "timeout": 10 },
-        { "type": "command", "command": "bash \"$TARGET/hooks/operator-own.sh\"", "timeout": 5 }
+        { "type": "command", "command": "bash \"$SPELLING/daemons/caddy.sh\"", "timeout": 10 },
+        { "type": "command", "command": "bash \"$SPELLING/hooks/operator-own.sh\"", "timeout": 5 }
       ] }
     ],
     "PreToolUse": [
       { "matcher": "", "hooks": [
-        { "type": "command", "command": "node \"$TARGET/daemons/ctx-refresh-sensor.mjs\"", "timeout": 5 }
+        { "type": "command", "command": "node \"$SPELLING/daemons/ctx-refresh-sensor.mjs\"", "timeout": 5 }
       ] },
       { "matcher": "Edit|Write|Bash", "hooks": [
-        { "type": "command", "command": "node \"$TARGET/daemons/gateguard.mjs\"", "timeout": 5 }
+        { "type": "command", "command": "node \"$SPELLING/daemons/gateguard.mjs\"", "timeout": 5 }
       ] }
     ],
     "PostToolUse": [
       { "matcher": "Write|Edit", "hooks": [
-        { "type": "command", "command": "bash \"$TARGET/daemons/caddy-detect-new-skill.sh\"", "timeout": 5 }
+        { "type": "command", "command": "bash \"$SPELLING/daemons/caddy-detect-new-skill.sh\"", "timeout": 5 }
       ] },
       { "matcher": "", "hooks": [
-        { "type": "command", "command": "bash \"$TARGET/hooks/suggest-compact.sh\"", "timeout": 5 }
+        { "type": "command", "command": "bash \"$SPELLING/hooks/suggest-compact.sh\"", "timeout": 5 }
       ] }
     ],
     "Stop": [
       { "matcher": "", "hooks": [
-        { "type": "command", "command": "node \"$TARGET/daemons/discipline-check.mjs\"", "timeout": 5 }
+        { "type": "command", "command": "node \"$SPELLING/daemons/discipline-check.mjs\"", "timeout": 5 }
       ] }
     ]
   }
@@ -87,111 +90,178 @@ printf '[3/%d] the replacement hook is wired\n' "$TOTAL"
 grep -q '\[merge\] retired' <<<"$OUT" || fail "the retirement was silent: $OUT"
 printf '[4/%d] the retirement is reported\n' "$TOTAL"
 
-# 5. The node merger (the fallback when python3 is absent) retires the same hooks. It is run
-#    directly: extracted from install.sh's heredoc and fed the same old settings.
-sed -n "/merge-settings.cjs\" <<'JS'/,/^JS$/p" "$ROOT/install.sh" | sed '1d;$d' > "$WORK/merge-settings.cjs"
-[[ -s "$WORK/merge-settings.cjs" ]] || fail "could not extract the node merger"
-mkdir -p "$WORK/old/.claude"
-OLD="$WORK/old/.claude/settings.json"
-NEW="$WORK/new-settings.json"
-printf '{"hooks":{"UserPromptSubmit":[{"matcher":"","hooks":[{"type":"command","command":"bash \\"$CLAUDE_PROJECT_DIR/daemons/caddy.sh\\""},{"type":"command","command":"bash \\"/x/hooks/operator-own.sh\\""}]}],"Stop":[{"matcher":"","hooks":[{"type":"command","command":"node \\"$CLAUDE_PROJECT_DIR/daemons/discipline-check.mjs\\""}]}]}}' > "$OLD"
-printf '{"hooks":{"UserPromptSubmit":[{"matcher":"","hooks":[{"type":"command","command":"bash \\"/x/daemons/prompt-context.sh\\""}]}]}}' > "$NEW"
-NODE_OUT="$(node "$WORK/merge-settings.cjs" "$OLD" "$NEW" "$WORK/merged.json")"
-grep -q 'daemons/caddy.sh' "$WORK/merged.json" && fail "node merger kept caddy.sh: $(cat "$WORK/merged.json")"
-grep -q 'daemons/discipline-check.mjs' "$WORK/merged.json" && fail "node merger kept discipline-check.mjs: $(cat "$WORK/merged.json")"
-grep -q 'hooks/operator-own.sh' "$WORK/merged.json" || fail "node merger dropped the operator hook"
-grep -q '\[merge\] retired' <<<"$NODE_OUT" || fail "node merger retired silently"
-printf '[5/%d] the node merger retires the same hooks\n' "$TOTAL"
-
-# 6 to 9. Narrow retirement, on both mergers, run directly. The settings file sits at
-#    <root>/.claude/settings.json, which is how the mergers find the install's root.
+# 5 to 9 run both mergers directly, extracted from install.sh's heredocs, with the retired-command
+#    list rendered by install.sh's own renderer for the same root as the settings.
 sed -n "/merge-settings.py\" <<'PY'/,/^PY$/p" "$ROOT/install.sh" | sed '1d;$d' > "$WORK/merge-settings.py"
+sed -n "/merge-settings.cjs\" <<'JS'/,/^JS$/p" "$ROOT/install.sh" | sed '1d;$d' > "$WORK/merge-settings.cjs"
+sed -n '/^render_settings_template() {/,/^}$/p' "$ROOT/install.sh" > "$WORK/render.sh"
+sed -n "/retired-hook-commands.template.json\" <<'JSON'/,/^JSON$/p" "$ROOT/install.sh" | sed '1d;$d' > "$WORK/retired.template.json"
 [[ -s "$WORK/merge-settings.py" ]] || fail "could not extract the python merger"
-INST="$WORK/inst"
-mkdir -p "$INST/.claude"
-if command -v cygpath >/dev/null 2>&1; then INST_ABS="$(cygpath -m "$INST")"; else INST_ABS="$INST"; fi
+[[ -s "$WORK/merge-settings.cjs" ]] || fail "could not extract the node merger"
+[[ -s "$WORK/render.sh" ]] || fail "could not extract the settings renderer"
+[[ -s "$WORK/retired.template.json" ]] || fail "could not extract the retired-command list"
+# shellcheck source=/dev/null
+. "$WORK/render.sh"
+render() { render_settings_template "$1" "$2" "$3" || fail "could not render $1 for $3"; }
+native() { if command -v cygpath >/dev/null 2>&1; then cygpath -m "$1"; else printf '%s\n' "$1"; fi; }
+python_ok() { command -v python3 >/dev/null 2>&1; }
+# Native spelling for file arguments: Git Bash garbles a POSIX argv path that holds a quote.
+WORKN="$(native "$WORK")"
+
+# make_root <dir>: a real install directory; prints the root spelling its settings are rendered for.
+make_root() { mkdir -p "$1/.claude"; native "$1"; }
+# merge_both <tag> <root dir> <rendered list> [node preload]: runs both mergers on <root dir>'s
+#   settings against the rendered head template; outputs land in $WORK/<tag>-node.json and
+#   $WORK/<tag>-python.json, stdout in $OUT_NODE and $OUT_PY.
+merge_both() {
+  local tag="$1" dir="$2" list="$3" preload="${4:-}"
+  if [[ -n $preload ]]; then
+    OUT_NODE="$(node -r "$preload" "$WORK/merge-settings.cjs" "$dir/.claude/settings.json" "$WORK/$tag-new.json" "$WORK/$tag-node.json" "$list" 2>&1)" \
+      || fail "node merger failed on $tag: $OUT_NODE"
+  else
+    OUT_NODE="$(node "$WORK/merge-settings.cjs" "$dir/.claude/settings.json" "$WORK/$tag-new.json" "$WORK/$tag-node.json" "$list" 2>&1)" \
+      || fail "node merger failed on $tag: $OUT_NODE"
+  fi
+  OUT_PY=""
+  if python_ok; then
+    if [[ -n $preload ]]; then
+      OUT_PY="$(python3 -c 'import os, runpy, sys; os.name = "posix"; sys.argv = sys.argv[1:]; runpy.run_path(sys.argv[0], run_name="__main__")' \
+        "$WORK/merge-settings.py" "$dir/.claude/settings.json" "$WORK/$tag-new.json" "$WORK/$tag-python.json" "$list" 2>&1)" \
+        || fail "python merger failed on $tag: $OUT_PY"
+    else
+      OUT_PY="$(python3 "$WORK/merge-settings.py" "$dir/.claude/settings.json" "$WORK/$tag-new.json" "$WORK/$tag-python.json" "$list" 2>&1)" \
+        || fail "python merger failed on $tag: $OUT_PY"
+    fi
+  fi
+}
+mergers() { if python_ok; then echo "node python"; else echo node; fi; }
+out_of() { if [[ $1 == node ]]; then printf '%s' "$OUT_NODE"; else printf '%s' "$OUT_PY"; fi; }
+# prepare <tag> <root>: the head template and the retired list, rendered for <root>.
+prepare() {
+  render "$ROOT/.claude/settings.json.template" "$WORK/$1-new.json" "$2"
+  render "$WORK/retired.template.json" "$WORK/$1-retired.json" "$2"
+}
+IDENTITIES=(daemons/caddy.sh daemons/caddy-detect-new-skill.sh daemons/ctx-refresh-sensor.mjs hooks/suggest-compact.sh
+  daemons/discipline-check.mjs daemons/gateguard.mjs)
+assert_none_left() {
+  local file="$1" label="$2" identity
+  for identity in "${IDENTITIES[@]}"; do
+    if grep -qF "$identity" "$file"; then fail "$label kept $identity: $(cat "$file")"; fi
+  done
+}
+
+# 5. Every shape a template ever shipped for each retired hook, at an ordinary root, is retired by
+#    both mergers. The shapes are written out here, independently of install.sh's list.
+SEAT_DIR="$WORKN/roots/seat"
+SEAT="$(make_root "$SEAT_DIR")"
+node -e '
+const shapes = [
+  "bash __AIGENT_ROOT__/daemons/caddy.sh", "bash \"__AIGENT_ROOT__/daemons/caddy.sh\"",
+  "bash __AIGENT_ROOT__/daemons/caddy-detect-new-skill.sh", "bash \"__AIGENT_ROOT__/daemons/caddy-detect-new-skill.sh\"",
+  "bash __AIGENT_ROOT__/hooks/suggest-compact.sh", "bash \"__AIGENT_ROOT__/hooks/suggest-compact.sh\"",
+  "node \"__AIGENT_ROOT__/daemons/ctx-refresh-sensor.mjs\"", "node \"__AIGENT_ROOT__/daemons/gateguard.mjs\"",
+  "node \"__AIGENT_ROOT__/daemons/discipline-check.mjs\"",
+];
+const hooks = shapes.map((command) => ({ type: "command", command }));
+require("fs").writeFileSync(process.argv[1], JSON.stringify({ hooks: { Stop: [{ hooks }], SessionEnd: [{ hooks }] } }));
+' "$WORK/shapes.template.json"
+render "$WORK/shapes.template.json" "$SEAT_DIR/.claude/settings.json" "$SEAT"
+prepare seat "$SEAT"
+merge_both seat "$SEAT_DIR" "$WORK/seat-retired.json"
+for merger in $(mergers); do
+  assert_none_left "$WORK/seat-$merger.json" "$merger merger"
+  [[ $(grep -c '\[merge\] retired' <<<"$(out_of "$merger")") -eq 18 ]] || fail "$merger merger did not report each retirement: $(out_of "$merger")"
+done
+printf '[5/%d] every shipped shape of every retired hook is retired by both mergers\n' "$TOTAL"
+
+# 6. Roots the shell treats specially. Settings rendered from the last template that shipped the
+#    retired hooks, for each root, lose every retired entry in both mergers, and keep the rest.
+idx=0
+for name in 'R & D' 'Team$A' 'My Seat' "O'Brien"; do
+  idx=$((idx + 1))
+  dir="$WORKN/roots/$name"
+  root="$(make_root "$dir")"
+  render "$ROOT/tests/fixtures/settings-template-4cb3fadb.json" "$dir/.claude/settings.json" "$root"
+  prepare "special$idx" "$root"
+  merge_both "special$idx" "$dir" "$WORK/special$idx-retired.json"
+  for merger in $(mergers); do
+    assert_none_left "$WORK/special$idx-$merger.json" "$merger merger at root [$name]"
+    grep -q 'daemons/prompt-context.sh' "$WORK/special$idx-$merger.json" || fail "$merger merger lost a live hook at root [$name]"
+  done
+done
+printf '[6/%d] roots with &, $, a space or a quote lose every shipped retired entry in both mergers\n' "$TOTAL"
+
+# 7. Commands that only name a retired script are the operator's: both mergers keep each one and
+#    warn, and neither throws on a drive that is not there.
+OPS_DIR="$WORKN/roots/ops"
+OPS="$(make_root "$OPS_DIR")"
 node -e '
 const [out, root] = process.argv.slice(1);
 const h = (command) => ({ type: "command", command });
-const settings = { hooks: {
-  UserPromptSubmit: [{ hooks: [
-    h(`bash "${root}/daemons/caddy.sh"`),
-    h("bash \"$CLAUDE_PROJECT_DIR/daemons/caddy.sh\""),
-    h("bash /mine/daemons/caddy.sh"),
-    h("bash -c \"cd /x && bash /h/daemons/caddy.sh && echo chained-work\""),
-    h("bash -c \"echo chained-work-2 && bash /h/daemons/caddy.sh\""),
+require("fs").writeFileSync(out, JSON.stringify({ hooks: {
+  PreToolUse: [{ hooks: [
+    h("operator-audit daemons/gateguard.mjs"),
+    h(`node "${root}/daemons/discipline-check.mjs" > "${root}/discipline.log"`),
+    h("node \"/other/root/daemons/gateguard.mjs\""),
+    h("node \"$aigent_root/daemons/gateguard.mjs\""),
+    h("node '"'"'$AIGENT_ROOT/daemons/gateguard.mjs'"'"'"),
+    h("node \"Z:/offline/daemons/gateguard.mjs\""),
   ] }],
-  Stop: [{ hooks: [h(`bash "${root}/daemons/caddy.sh"`)] }],
-} };
-require("fs").writeFileSync(out, JSON.stringify(settings));
-' "$INST/.claude/settings.json" "$INST_ABS"
-printf '{"hooks":{"UserPromptSubmit":[{"hooks":[{"type":"command","command":"bash \\"/x/daemons/prompt-context.sh\\""}]}]}}\n' > "$WORK/new2.json"
-check_merger() {
-  local name="$1" merged="$2" output="$3"
-  grep -q '/mine/daemons/caddy.sh' "$merged" || fail "$name retired an operator's own script of the same name"
-  grep -q 'not this install' <<<"$output" || fail "$name kept the operator's script without saying so"
-  grep -q 'by hand' <<<"$output" || fail "$name did not say what to do about a kept hook"
-  grep -q 'chained-work' "$merged" || fail "$name dropped a compound command and its chained work"
-  grep -q 'chained-work-2' "$merged" || fail "$name dropped a compound command that ends in the retired script"
-  grep -q 'compound command' <<<"$output" || fail "$name kept the compound command without a warning"
-  grep -q "$INST_ABS/daemons/caddy.sh" "$merged" && fail "$name kept this install's own copy"
-  grep -q 'CLAUDE_PROJECT_DIR/daemons/caddy.sh' "$merged" && fail "$name kept the project-variable copy"
-  node -e 'const s=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")); if (s.hooks.Stop) process.exit(1)' "$merged" \
-    || fail "$name did not sweep an event the template lacks"
-}
-OUT_NODE="$(node "$WORK/merge-settings.cjs" "$INST/.claude/settings.json" "$WORK/new2.json" "$WORK/merged-n.json")"
-check_merger "the node merger" "$WORK/merged-n.json" "$OUT_NODE"
-printf '[6/%d] node merger: own copies retired, in every event; an operator script and a compound are kept with a warning\n' "$TOTAL"
-if command -v python3 >/dev/null 2>&1; then
-  OUT_PY="$(python3 "$WORK/merge-settings.py" "$INST/.claude/settings.json" "$WORK/new2.json" "$WORK/merged-p.json")"
-  check_merger "the python merger" "$WORK/merged-p.json" "$OUT_PY"
-  printf '[7/%d] python merger: the same\n' "$TOTAL"
-else
-  printf '[7/%d] skipped: no python3\n' "$TOTAL"
-fi
-
-# 8 to 10. One file, two spellings. An older install may have written the hook path through a
-#    symlink (macOS /var -> /private/var) or, on Windows, as C:/ or /c/ or an 8.3 short name; the
-#    mergers must see those as this install's own copy. A different real directory stays foreign.
-retire_spelling() {
-  local label="$1" entry_root="$2" want="$3" tag="$4" merger out
-  node -e '
-const [out, root] = process.argv.slice(1);
-require("fs").writeFileSync(out, JSON.stringify({ hooks: { UserPromptSubmit: [{ hooks: [
-  { type: "command", command: `bash "${root}/daemons/caddy.sh"` } ] }] } }));
-' "$INST/.claude/settings.json" "$entry_root"
-  for merger in node python; do
-    if [[ $merger == node ]]; then out="$(node "$WORK/merge-settings.cjs" "$INST/.claude/settings.json" "$WORK/new2.json" "$WORK/m-$tag.json")"
-    elif command -v python3 >/dev/null 2>&1; then out="$(python3 "$WORK/merge-settings.py" "$INST/.claude/settings.json" "$WORK/new2.json" "$WORK/m-$tag.json")"
-    else continue; fi
-    if [[ $want == retired ]]; then
-      grep -q 'daemons/caddy.sh' "$WORK/m-$tag.json" && fail "$merger merger kept $label: $out"
-      grep -q '\[merge\] retired' <<<"$out" || fail "$merger merger did not report retiring $label"
-    else
-      grep -q 'daemons/caddy.sh' "$WORK/m-$tag.json" || fail "$merger merger retired $label"
-      grep -q 'not this install' <<<"$out" || fail "$merger merger kept $label without a warning"
-    fi
+  UserPromptSubmit: [{ hooks: [h("bash -c \"cd /x && bash /h/daemons/caddy.sh && echo chained-work\"")] }],
+} }));
+' "$OPS_DIR/.claude/settings.json" "$OPS"
+prepare ops "$OPS"
+merge_both ops "$OPS_DIR" "$WORK/ops-retired.json"
+for merger in $(mergers); do
+  out="$(out_of "$merger")"
+  for kept in 'operator-audit daemons/gateguard.mjs' 'discipline.log' '/other/root/daemons/gateguard.mjs' \
+      '$aigent_root/daemons/gateguard.mjs' "'\$AIGENT_ROOT/daemons/gateguard.mjs'" 'Z:/offline/daemons/gateguard.mjs' 'chained-work'; do
+    grep -qF -- "$kept" "$WORK/ops-$merger.json" || fail "$merger merger dropped the operator command [$kept]: $out"
   done
-}
+  if grep -q '\[merge\] retired' <<<"$out"; then fail "$merger merger retired an operator command: $out"; fi
+  [[ $(grep -c 'WARNING kept' <<<"$out") -eq 7 ]] || fail "$merger merger did not warn once per kept command: $out"
+  grep -q 'compound command' <<<"$out" || fail "$merger merger kept the compound command without its warning: $out"
+done
+printf '[7/%d] commands that only name a retired script are kept with a warning by both mergers\n' "$TOTAL"
+
+# 8. A second merge of a merged file changes nothing.
+for merger in $(mergers); do
+  mkdir -p "$WORK/again-$merger/.claude"
+  cp "$WORK/special1-$merger.json" "$WORK/again-$merger/.claude/settings.json"
+  cp "$WORK/special1-new.json" "$WORK/again-$merger-new.json"
+  merge_both "again-$merger" "$WORK/again-$merger" "$WORK/special1-retired.json"
+  cmp -s "$WORK/special1-$merger.json" "$WORK/again-$merger-$merger.json" || fail "a second $merger merge changed the file"
+done
+printf '[8/%d] a second merge changes nothing\n' "$TOTAL"
+
+# 9. Spelling. Another spelling of the root is kept with a warning (an accepted limit). Off Windows a
+#    root that differs only in case is a different directory, kept with a warning; the host here is
+#    made to read as Linux for that check. On Windows the same case-only difference is retired.
+printf '{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"node \\"%s/./daemons/gateguard.mjs\\""}]}]}}\n' "$SEAT" > "$SEAT_DIR/.claude/settings.json"
+cp "$WORK/seat-new.json" "$WORK/spelling-new.json"
+merge_both spelling "$SEAT_DIR" "$WORK/seat-retired.json"
+for merger in $(mergers); do
+  grep -qF '/./daemons/gateguard.mjs' "$WORK/spelling-$merger.json" || fail "$merger merger retired another spelling of the root"
+  grep -q 'WARNING kept' <<<"$(out_of "$merger")" || fail "$merger merger kept another spelling without a warning"
+done
+CASED="$(printf '%s' "$SEAT" | tr '[:lower:]' '[:upper:]')"
+printf '{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"node \\"%s/daemons/gateguard.mjs\\""}]}]}}\n' "$CASED" > "$SEAT_DIR/.claude/settings.json"
+cat > "$WORK/as-linux.cjs" <<'JS'
+Object.defineProperty(process, 'platform', { value: 'linux' });
+JS
+cp "$WORK/seat-new.json" "$WORK/linuxcase-new.json"
+merge_both linuxcase "$SEAT_DIR" "$WORK/seat-retired.json" "$WORK/as-linux.cjs"
+for merger in $(mergers); do
+  grep -qF "$CASED/daemons/gateguard.mjs" "$WORK/linuxcase-$merger.json" || fail "$merger merger retired a case-distinct root off Windows"
+  grep -q 'WARNING kept' <<<"$(out_of "$merger")" || fail "$merger merger kept a case-distinct root without a warning"
+done
 if command -v cygpath >/dev/null 2>&1; then
-  retire_spelling "the /c/ form of this install" "$(cygpath -u "$INST")" retired unix
-  retire_spelling "the 8.3 short-name form of this install" "$(cygpath -ms "$INST")" retired short
-else
-  mkdir -p "$INST/sub" "$INST/daemons"  # the dot segments must resolve, as they would for a real hook
-  retire_spelling "a path with a dot segment" "$INST/./sub/.." retired dot
-  retire_spelling "a path through .." "$INST/daemons/.." retired up
+  cp "$WORK/seat-new.json" "$WORK/wincase-new.json"
+  merge_both wincase "$SEAT_DIR" "$WORK/seat-retired.json"
+  for merger in $(mergers); do
+    if grep -qF 'gateguard.mjs' "$WORK/wincase-$merger.json"; then fail "$merger merger kept a case-only spelling on Windows"; fi
+  done
 fi
-printf '[8/%d] the same install in another drive or short-name spelling is retired\n' "$TOTAL"
-ln -s "$(cd "$INST" && pwd -P)" "$WORK/inst-link" 2>/dev/null || true
-if [[ -L "$WORK/inst-link" ]]; then
-  retire_spelling "this install through a symlink" "$WORK/inst-link" retired link
-  printf '[9/%d] the same install written through a symlink is retired\n' "$TOTAL"
-else
-  printf '[9/%d] skipped: symlinks are not available here\n' "$TOTAL"
-fi
-mkdir -p "$WORK/other/daemons"
-if command -v cygpath >/dev/null 2>&1; then OTHER="$(cygpath -m "$WORK/other")"; else OTHER="$WORK/other"; fi
-retire_spelling "a caddy.sh in a different real directory" "$OTHER" kept other
-printf '[10/%d] a caddy.sh at a different real path is still kept with a warning\n' "$TOTAL"
+printf '[9/%d] another spelling is kept with a warning; case folds only on Windows\n' "$TOTAL"
 
 printf 'PASS: %d/%d retired-hook scenarios\n' "$TOTAL" "$TOTAL"

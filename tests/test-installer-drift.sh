@@ -145,6 +145,8 @@ MERGE2="$WORK/merge2"
 mkdir -p "$MERGE2"
 extract_heredoc 'AIGENT_TMP/merge-settings.py"' 'PY' "$FIXTURE2/install.sh" > "$MERGE2/merge-settings.py"
 extract_heredoc 'AIGENT_TMP/merge-settings.cjs"' 'JS' "$FIXTURE2/install.sh" > "$MERGE2/merge-settings.cjs"
+# The mergers take the rendered retired-command list as a fourth argument; these cases retire nothing.
+printf '{"retired_hook_commands": []}\n' > "$MERGE2/retired.json"
 
 # base = a target's pre-existing settings.json; addition = the freshly
 # rendered template for this install. Three cases in one event each:
@@ -232,11 +234,11 @@ if not any(
 PY
 }
 
-python3 "$MERGE2/merge-settings.py" "$MERGE2/base.json" "$MERGE2/addition.json" "$MERGE2/merged.py.json" \
+python3 "$MERGE2/merge-settings.py" "$MERGE2/base.json" "$MERGE2/addition.json" "$MERGE2/merged.py.json" "$MERGE2/retired.json" \
   || fail "finding 2: python merge script exited non-zero"
 check_merge_result python "$MERGE2/merged.py.json" "NEWROOT" "OLDROOT"
 
-node "$MERGE2/merge-settings.cjs" "$MERGE2/base.json" "$MERGE2/addition.json" "$MERGE2/merged.cjs.json" \
+node "$MERGE2/merge-settings.cjs" "$MERGE2/base.json" "$MERGE2/addition.json" "$MERGE2/merged.cjs.json" "$MERGE2/retired.json" \
   || fail "finding 2: node merge script exited non-zero"
 check_merge_result node "$MERGE2/merged.cjs.json" "NEWROOT" "OLDROOT"
 
@@ -400,13 +402,13 @@ if allow != ["Read", "Grep"]:
 PY
 }
 
-MERGED_R1_PY_OUT="$(python3 "$MERGE2/merge-settings.py" "$MERGE2/base-r1.json" "$MERGE2/addition-r1.json" "$MERGE2/merged-r1.py.json")" \
+MERGED_R1_PY_OUT="$(python3 "$MERGE2/merge-settings.py" "$MERGE2/base-r1.json" "$MERGE2/addition-r1.json" "$MERGE2/merged-r1.py.json" "$MERGE2/retired.json")" \
   || fail "round1: python merge script exited non-zero"
 check_round1_result python "$MERGE2/merged-r1.py.json"
 printf '%s\n' "$MERGED_R1_PY_OUT" | grep -q '\[merge\] dropped' \
   || fail "round1 F (python): no [merge] dropped notice printed for a deduped hook"
 
-MERGED_R1_NODE_OUT="$(node "$MERGE2/merge-settings.cjs" "$MERGE2/base-r1.json" "$MERGE2/addition-r1.json" "$MERGE2/merged-r1.cjs.json")" \
+MERGED_R1_NODE_OUT="$(node "$MERGE2/merge-settings.cjs" "$MERGE2/base-r1.json" "$MERGE2/addition-r1.json" "$MERGE2/merged-r1.cjs.json" "$MERGE2/retired.json")" \
   || fail "round1: node merge script exited non-zero"
 check_round1_result node "$MERGE2/merged-r1.cjs.json"
 printf '%s\n' "$MERGED_R1_NODE_OUT" | grep -q '\[merge\] dropped' \
@@ -513,11 +515,11 @@ if "/new/target" not in command:
 PY
 }
 
-MERGED_R2_PY_OUT="$(python3 "$MERGE2/merge-settings.py" "$MERGE2/base-r2.json" "$MERGE2/addition-r2.json" "$MERGE2/merged-r2.py.json")" \
+MERGED_R2_PY_OUT="$(python3 "$MERGE2/merge-settings.py" "$MERGE2/base-r2.json" "$MERGE2/addition-r2.json" "$MERGE2/merged-r2.py.json" "$MERGE2/retired.json")" \
   || fail "round2: python merge script exited non-zero"
 check_round2_result python "$MERGE2/merged-r2.py.json"
 
-MERGED_R2_NODE_OUT="$(node "$MERGE2/merge-settings.cjs" "$MERGE2/base-r2.json" "$MERGE2/addition-r2.json" "$MERGE2/merged-r2.cjs.json")" \
+MERGED_R2_NODE_OUT="$(node "$MERGE2/merge-settings.cjs" "$MERGE2/base-r2.json" "$MERGE2/addition-r2.json" "$MERGE2/merged-r2.cjs.json" "$MERGE2/retired.json")" \
   || fail "round2: node merge script exited non-zero"
 check_round2_result node "$MERGE2/merged-r2.cjs.json"
 
@@ -648,13 +650,13 @@ if "/new/target/daemons/gateguard.mjs" not in command or "#" in command:
 PY
 }
 
-MERGED_R3_PY_OUT="$(python3 "$MERGE2/merge-settings.py" "$MERGE2/base-r3.json" "$MERGE2/addition-r3.json" "$MERGE2/merged-r3.py.json")" \
+MERGED_R3_PY_OUT="$(python3 "$MERGE2/merge-settings.py" "$MERGE2/base-r3.json" "$MERGE2/addition-r3.json" "$MERGE2/merged-r3.py.json" "$MERGE2/retired.json")" \
   || fail "round3: python merge script exited non-zero"
 check_round3_result python "$MERGE2/merged-r3.py.json"
 printf '%s\n' "$MERGED_R3_PY_OUT" | grep -q '\[merge\] dropped' \
   || fail "round3 Case B (python): no [merge] dropped notice printed for the stale absolute-interpreter-path hook"
 
-MERGED_R3_NODE_OUT="$(node "$MERGE2/merge-settings.cjs" "$MERGE2/base-r3.json" "$MERGE2/addition-r3.json" "$MERGE2/merged-r3.cjs.json")" \
+MERGED_R3_NODE_OUT="$(node "$MERGE2/merge-settings.cjs" "$MERGE2/base-r3.json" "$MERGE2/addition-r3.json" "$MERGE2/merged-r3.cjs.json" "$MERGE2/retired.json")" \
   || fail "round3: node merge script exited non-zero"
 check_round3_result node "$MERGE2/merged-r3.cjs.json"
 printf '%s\n' "$MERGED_R3_NODE_OUT" | grep -q '\[merge\] dropped' \
