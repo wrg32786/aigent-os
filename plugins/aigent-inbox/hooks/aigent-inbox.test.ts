@@ -35,6 +35,8 @@ type World = {
   // Every write to the ledger loses its version.
   ledgerFull?: boolean
   interactive?: boolean
+  // Seeded files whose mtime is now rather than long ago.
+  freshFiles?: string[]
 }
 
 const decision = (extra: Record<string, unknown> = {}) => ({
@@ -49,6 +51,7 @@ const answer = (extra: Record<string, unknown> = {}): Doc => ({
 function rig(on: On, $: { session: { start: (e: never) => Promise<unknown>; end: (e: never) => Promise<unknown> }; turn: { complete: (e: typeof TURN) => Promise<unknown>; start: (e: never) => Promise<unknown> } }, w: World) {
   const files = new Map(Object.entries({ [`${ROOT}/.aigent/inbox.json`]: '{"name":"Gamma"}', ...(w.files ?? {}) }))
   const versions = new Map<string, number>()
+  const mtimes = new Map<string, number>((w.freshFiles ?? []).map(path => [path, NOW]))
   let seq = 10
   const versionOf = (path: string) => (files.has(path) ? versions.get(path) ?? 1 : 0)
   const submits: string[] = []
@@ -66,7 +69,7 @@ function rig(on: On, $: { session: { start: (e: never) => Promise<unknown>; end:
   on('fs.stat', ($, e) => {
     const path = norm(e.path)
     const text = files.get(path)
-    return text === undefined ? { deny: 'ENOENT' } : { value: { kind: 'file' as const, size: text.length, mtimeMs: 1, isLink: false, version: versionOf(path) } }
+    return text === undefined ? { deny: 'ENOENT' } : { value: { kind: 'file' as const, size: new TextEncoder().encode(text).length, mtimeMs: mtimes.get(path) ?? 1, isLink: false, version: versionOf(path) } }
   })
   on('fs.remove', ($, e) => {
     const path = norm(e.path)
@@ -132,8 +135,12 @@ function rig(on: On, $: { session: { start: (e: never) => Promise<unknown>; end:
     if (e.tool === 'db_write') {
       inbox.beforeWrite?.()
       inbox.beforeWrite = undefined
-      const [op] = e.args.ops as { path: string; ifVersion?: number; data: Record<string, unknown> }[]
-      const id = op!.path.split('/')[1]!
+      const [op] = e.args.ops as { op: string; path: string; ifVersion?: number; data: Record<string, unknown> }[]
+      const [kind, id = ''] = op!.path.split('/')
+      if (op!.op === 'set' && kind === 'decisions') {
+        inbox.decisions[id] = op!.data
+        return { value: { isError: false, content: [{ type: 'text', text: JSON.stringify({ results: [{ version: 1 }] }) }] } }
+      }
       const book = inbox.answers[id] ? inbox.answers : inbox.page2 ?? {}
       const doc = book[id]
       if (!doc || op!.ifVersion !== doc.version) return { value: { isError: true, content: [{ type: 'text', text: 'version conflict' }] } }
@@ -370,13 +377,6 @@ test('a submit whose outcome was not recorded is not sent again on the next tick
   expect(r.submits[0]!.split('\n')[0]).toBe('(Again, after a restart or a clear: act on it only if you have not already.)')
 })
 
-test('a ledger with a torn line holds delivery', OPTS, async ($, on) => {
-  const inbox: Inbox = { answers: { lock: answer() }, decisions: { lock: decision() } }
-  const r = rig(on, $, { inbox, files: { [LEDGER]: '{"id":"x","status":"submitted","at":1}\n{"id":"y","sta' } })
-  await r.start()
-  await r.turn()
-  expect(r.submits).toEqual([])
-})
 
 test('an answer already acknowledged is never delivered', OPTS, async ($, on) => {
   const inbox: Inbox = { answers: { lock: answer({ ackAt: NOW - 5 }) }, decisions: { lock: decision() } }
@@ -432,5 +432,61 @@ test('a submit left unrecorded more than a day ago is final: never resent, never
   const r = rig(on, $, { inbox, files: { [LEDGER]: JSON.stringify({ id, status: 'submitting', at: NOW - 2 * 24 * 60 * 60_000 }) + '\n' } })
   await r.start()
   await r.turn()
+  expect(r.submits).toEqual([])
+})
+
+test('an answer whose decision now names another seat is skipped: never refused, never logged, and the seat is read again', OPTS, async ($, on) => {
+  // Tick 1 caches the decision's seat as this agent's (the answer is refused for its rev).
+  const inbox: Inbox = { answers: { x: answer() }, decisions: { x: decision({ rev: 2 }) } }
+  const r = rig(on, $, { inbox })
+  await r.start()
+  expect(r.ledger().map(l => l.status)).toEqual(['error:inbox-rev'])
+  // Then the card moves to another agent and is answered again: the cached seat is stale.
+  inbox.answers.x = answer({ at: POSTED + 90 })
+  inbox.decisions.x = decision({ seat: 'Delta' })
+  await r.turn()
+  expect(inbox.answers.x!.data.refused).toBeUndefined()
+  expect(r.ledger().map(l => l.status)).toEqual(['error:inbox-rev'])
+  const gets = () => r.calls.filter(c => c === 'db_get').length
+  const before = gets()
+  await r.turn()
+  // The stale entry was dropped: the seat is read by id once more, then the answer is skipped unread.
+  expect(gets() - before).toBe(1)
+  expect(r.submits).toEqual([])
+})
+
+test('a reload in a project that gained its name file starts delivering at the next turn end', OPTS, async ($, on) => {
+  const inbox: Inbox = { answers: { lock: answer() }, decisions: { lock: decision() } }
+  const r = rig(on, $, { inbox, files: { [`${ROOT}/.aigent/inbox.json`]: '{}' } })
+  await r.start()
+  expect(r.submits).toEqual([])
+  r.files.set(`${ROOT}/.aigent/inbox.json`, '{"name":"Gamma"}')
+  await r.turn()
+  expect(r.submits).toHaveLength(1)
+})
+
+test('a torn last line of the ledger is cut off and delivery goes on', OPTS, async ($, on) => {
+  const inbox: Inbox = { answers: { lock: answer() }, decisions: { lock: decision() } }
+  const r = rig(on, $, { inbox, files: { [LEDGER]: '{"id":"x","status":"submitted","at":1}\n{"id":"y","sta' } })
+  await r.start()
+  expect(r.submits).toHaveLength(1)
+  expect(r.ledger().map(l => l.id)).toEqual(['x', `inbox:lock:1:${POSTED + 5}`, `inbox:lock:1:${POSTED + 5}`])
+})
+
+test('a ledger damaged before its last line holds delivery and files one card to the inbox', OPTS, async ($, on) => {
+  const inbox: Inbox = { answers: { lock: answer() }, decisions: { lock: decision() } }
+  const r = rig(on, $, { inbox, files: { [LEDGER]: 'not json\n{"id":"x","status":"submitted","at":1}\n' } })
+  await r.start()
+  await r.turn()
+  expect(r.submits).toEqual([])
+  expect(inbox.decisions['aigent-inbox-ledger-gamma']).toEqual(expect.objectContaining({ status: 'open', kind: 'fleet', seat: 'gamma' }))
+  expect(r.calls.filter(c => c === 'db_write')).toHaveLength(1)
+})
+
+test('an owner file that does not parse but was written just now is left alone', OPTS, async ($, on) => {
+  const inbox: Inbox = { answers: { lock: answer() }, decisions: { lock: decision() } }
+  const r = rig(on, $, { inbox, files: { [OWNER]: '{"session":"s2","at":' }, freshFiles: [OWNER] })
+  await r.start()
+  expect(r.files.get(OWNER)).toBe('{"session":"s2","at":')
   expect(r.submits).toEqual([])
 })

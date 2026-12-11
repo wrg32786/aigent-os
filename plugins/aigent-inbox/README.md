@@ -33,6 +33,7 @@ Setup: [`inbox/AIGENT-INBOX-SETUP.md`](../../inbox/AIGENT-INBOX-SETUP.md). The a
   - at the end of each main turn (sub-agent turns are ignored);
   - on a 30 s timer that does nothing while a main turn is in flight.
 - **After a clear or a resume.** No session start comes, but the timers carry on, the owner file is handed back for the new session, and unacknowledged answers are offered again.
+- **After a reload** (`/reload-plugins`). No session start comes either: the name file is read again at the next turn's end.
 
 ## What it delivers
 
@@ -49,7 +50,8 @@ Setup: [`inbox/AIGENT-INBOX-SETUP.md`](../../inbox/AIGENT-INBOX-SETUP.md). The a
   - it is at the answer's `rev`;
   - it shows the question and Yes text the answer recorded;
   - it was posted before the answer.
-- A failure is logged final as `error:inbox-<reason>`, and the reason is written back to the answer as `refused`, so the page says why.
+- A decision that now names another seat, or is closed, is not this agent's: the cached seat is dropped and the answer is skipped, with nothing logged and nothing written to it.
+- Any other failure is logged final as `error:inbox-<reason>`, and the reason is written back to the answer as `refused` (at the version read), so the page says why.
 - The answer is then marked `seen`, `pickedUpBy`, `pickedUpAt` and `pickedUpSession` with a conditional write.
 
 **Submit.**
@@ -72,7 +74,12 @@ Setup: [`inbox/AIGENT-INBOX-SETUP.md`](../../inbox/AIGENT-INBOX-SETUP.md). The a
 
 `~/.aigent/inbox-owner-<name>.json` holds `{session, at}`.
 
-- **Taking it.** A session takes it by creating it (`ifVersion` 0), or by taking over a file that is older than 90 s or does not parse, at the version it read. Either way it reads the file back, and only a body naming its own session counts.
+- **Taking it.** A session takes it in one of three ways, each at the version it read:
+  - by creating it (`ifVersion` 0);
+  - by taking over a file whose `at` is older than 90 s;
+  - by taking over a file that does not parse, once its mtime is older than 90 s.
+
+  Either way it reads the file back, and only a body naming its own session counts.
 - **Keeping it.** The owner renews it every 20 s on its own timer, during turns too.
 - **Before each submit.** Ownership is checked again.
 - **Handing it back.** It is released at each session end.
@@ -83,7 +90,8 @@ Setup: [`inbox/AIGENT-INBOX-SETUP.md`](../../inbox/AIGENT-INBOX-SETUP.md). The a
 
 - One file per agent name, so one name never touches another's entries.
 - Every append is a conditional write over the version read. A lost race reads again, up to five times.
-- A file with any line that is not a whole entry, or a read shorter than the file, holds delivery: nothing is replayed from a ledger that cannot be read whole.
+- A torn last line (a write cut short) is cut off with a conditional write at the version read, and delivery goes on.
+- Any other damage (a bad line before the last, or a read shorter than the file) holds delivery for that name. It also files one card to the inbox, "<name>'s inbox ledger is damaged: move it aside?". Only a missing file counts as an empty ledger.
 - The item id is `inbox:<decision>:<rev>:<answer time>`, so a reset `seen` replays nothing.
 
 ## Shared code

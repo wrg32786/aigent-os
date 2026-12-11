@@ -125,7 +125,10 @@ async function projectName($: $): Promise<string> {
 
 // Module state, reset by a hot reload. What was delivered lives in the ledger file.
 let config: Config = readConfig({})
-let interactive = false
+// Set by session.start. A hot reload (/reload-plugins) clears module state and fires
+// no session.start, so unknown counts as interactive.
+// shortcut: assumes reloads happen only in interactive sessions; read it from $.state if a non-interactive run ever reloads.
+let interactive: boolean | undefined
 let busy = false
 let running = false
 let tickTimer: Timer | undefined
@@ -137,7 +140,7 @@ let ticks = 0
 let reoffer = true
 let said = new Set<string>()
 
-const on = () => !!config.slug && !!config.agent && interactive
+const on = () => !!config.slug && !!config.agent && interactive !== false
 const say = ($: $, text: string) => {
   if (said.has(text)) return
   said.add(text)
@@ -199,7 +202,8 @@ async function claim($: $): Promise<boolean> {
       try {
         held = JSON.parse(await $.fs.read(path))
       } catch {}
-      if (held && held.session !== session && now - Number(held.at) < STALE_MS) {
+      const fresh = held ? held.session !== session && now - Number(held.at) < STALE_MS : now - seen.mtimeMs < STALE_MS
+      if (fresh) {
         owned = undefined
         return false
       }
@@ -229,10 +233,14 @@ async function confirm($: $, path: string, session: string, version: number | un
 // Renews the owner file at the version this session last wrote.
 async function renew($: $): Promise<void> {
   const path = await ownerPath($)
-  if (!owned || !path) return
-  const wrote = await $.fs.write(path, ownerBody(owned.session, await $.clock.now()), { ifVersion: owned.version }).catch(() => undefined)
-  if (wrote?.isSet) owned = { ...owned, version: wrote.version }
-  else owned = undefined
+  const held = owned
+  if (!held || !path) return
+  const wrote = await $.fs.write(path, ownerBody(held.session, await $.clock.now()), { ifVersion: held.version }).catch(() => undefined)
+  if (owned !== held) {
+    if (wrote?.isSet && wrote.version !== undefined) await $.fs.remove(path, { ifVersion: wrote.version }).catch(() => {})
+    return
+  }
+  owned = wrote?.isSet && wrote.version !== undefined ? { session: held.session, version: wrote.version } : undefined
 }
 
 // Hands the owner file back at the end of a conversation, so the next one
@@ -283,19 +291,56 @@ async function readLedger($: $): Promise<Map<string, Entry> | null> {
   const path = await ledgerPath($)
   if (!path) return null
   let size: number
+  let version: number | undefined
   try {
     const seen = await $.fs.stat(path)
     if (seen.kind !== 'file') return null
     size = seen.size
-  } catch {
-    return new Map()
+    version = seen.version
+  } catch (err) {
+    return /ENOENT/.test(String((err as Error)?.message ?? err)) ? new Map() : null
   }
+  let text: string
   try {
-    const text = await $.fs.read(path)
-    return new TextEncoder().encode(text).length === size ? parseLedger(text) : null
+    text = await $.fs.read(path)
   } catch {
     return null
   }
+  if (new TextEncoder().encode(text).length !== size) return null
+  const whole = parseLedger(text)
+  if (whole) return whole
+  const cut = text.lastIndexOf('\n') + 1
+  const kept = cut > 0 ? parseLedger(text.slice(0, cut)) : new Map<string, Entry>()
+  if (kept && version !== undefined && !text.endsWith('\n')) {
+    const wrote = await $.fs.write(path, text.slice(0, cut), { ifVersion: version }).catch(() => undefined)
+    if (wrote?.isSet) {
+      say($, `cut a torn last line from ${path}`)
+      return kept
+    }
+    return null
+  }
+  await fileDamage($, path)
+  return null
+}
+
+// One card in the inbox when the ledger is damaged past a torn last line.
+async function fileDamage($: $, path: string): Promise<void> {
+  const note = `ledger damaged: ${path}`
+  if (said.has(note)) return
+  say($, note)
+  const now = await $.clock.now()
+  await call($, 'db_write', {
+    ops: [{
+      op: 'set', path: `decisions/aigent-inbox-ledger-${safe(config.agent)}`,
+      data: {
+        rev: 1, status: 'open', kind: 'fleet', seat: config.agent, waitingSince: now,
+        q: `${config.agent}'s inbox ledger is damaged: move it aside?`,
+        ctx: `${path} has a line that cannot be read, so answers to ${config.agent} are not delivered until it is fixed.`,
+        yes: `Move the file aside (rename it), and the listener starts a new ledger; answers delivered in the last day may come once more, marked as a second offer.`,
+        more: 'No: delivery to this agent stays off until the file is fixed by hand.',
+      },
+    }],
+  })
 }
 
 // Appends one line with a conditional write over the version read, so two
@@ -369,6 +414,7 @@ async function fresh($: $, id: string): Promise<{ a: Record<string, unknown>; ve
 
 // Tells the operator on the page why an answer was not delivered.
 async function refuse($: $, id: string, version: number | undefined, why: string): Promise<void> {
+  if (version === undefined) return
   await call($, 'db_write', { ops: [{ op: 'update', path: `answers/${id}`, ifVersion: version, data: { refused: why } }] })
 }
 
@@ -448,6 +494,10 @@ export async function deliver($: $): Promise<void> {
       const picked = name(got.a.pickedUpBy) === config.agent
       if (got.a.seen === true && !picked) continue
       const why = inboxMismatch(got.d, got.a, config.agent)
+      if (why === 'other-seat' || why === 'closed') {
+        seatOf.delete(doc.id)
+        continue
+      }
       if (why) {
         if (await append($, item, `error:inbox-${why}`)) await refuse($, doc.id, got.version, why)
         continue
@@ -525,6 +575,7 @@ export const register: Register = (onEvent, options) => {
     const result = await next(e)
     if (e.agentId !== undefined) return result
     busy = false
+    if (config.slug && !config.agent) config.agent = await projectName($)
     ensureTimers($)
     void deliver($)
     return result

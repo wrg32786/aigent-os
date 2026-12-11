@@ -71,6 +71,8 @@ The page stays private to the person's account. Do not share it.
 
 The name lives in the project, so only sessions opened in this project act as this agent. Other projects stay off until they get their own file. Sessions that are not interactive (`claude -p`) stay off.
 
+4. If the project is a git repository and `.gitignore` does not already ignore `.aigent/`, add a line `.aigent/`. A committed `inbox.json` would give every clone of the project the same agent name.
+
 ### 5. Put a welcome file in it
 
 With `db_write` on the slug, set `files/welcome`:
