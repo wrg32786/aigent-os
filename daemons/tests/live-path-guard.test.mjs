@@ -7,7 +7,11 @@
 //   - git -C <repo> is not a removal target; MSYS and backslash spellings are read
 //   - a worktree removal whose target is a variable is refused until the list went through --check
 //   - commands that remove nothing pass; bad input fails open
-//   - only a removal in command position counts, and its words are read through quotes and escapes
+//   - in one segment, a removal word wherever it stands (behind sudo, env, command, or as /bin/rm or a quoted rm.exe path)
+//     with its recursive marker and a live folder is refused; a removal and a live folder in different segments pass
+//   - words are read through quotes and escapes; quoted text is one word; an & next to > is a redirection, not a separator
+//   - a word cut at 8 KB is dropped; a bare drive root keeps its slash; an absolute settings word keeps an = in it
+//   - the deadline is checked once more before a deny is written
 //   - registries are parsed: a malformed file names nothing, and plugin is not plugin space
 //   - an unnamed child of a live folder passes; git -C <dir> resolves a relative worktree target
 //   - a 200 KB command, a FIFO among the config files and a passed deadline do not hang the hook
@@ -21,7 +25,9 @@ import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { decide, findLive } from '../live-path-guard.mjs';
+import * as guard from '../live-path-guard.mjs';
+
+const { decide, findLive } = guard;
 
 const HOOK = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'live-path-guard.mjs');
 const TMP = path.join(os.tmpdir(), `live-path-guard-test-${process.pid}`);
@@ -35,7 +41,12 @@ const msys = (p) => fwd(p).replace(/^([A-Za-z]):/, (m, d) => '/' + d.toLowerCase
 for (const d of [market, tool, user, idle, sibling, homeOnly, path.join(configDir, 'plugins'), path.join(home, '.claude', 'plugins'), path.join(root, '.claude')]) mkdirSync(d, { recursive: true });
 writeFileSync(path.join(configDir, 'plugins', 'known_marketplaces.json'), JSON.stringify({ ours: { source: { source: 'directory', path: market }, installLocation: market }, spaced: { installLocation: spaced } }));
 writeFileSync(path.join(configDir, 'plugins', 'installed_plugins.json'), JSON.stringify({ version: 2, plugins: {} }));
-writeFileSync(path.join(configDir, 'settings.json'), JSON.stringify({ statusLine: { type: 'command', command: `bash "${fwd(user)}/status.sh"` } }));
+const eqDir = path.join(dev, 'p=blue');
+writeFileSync(path.join(configDir, 'settings.json'), JSON.stringify({
+  statusLine: { type: 'command', command: `bash "${fwd(user)}/status.sh"` },
+  // an absolute command word with an = inside the path: the whole word is the path
+  hooks: { Stop: [{ matcher: '', hooks: [{ type: 'command', command: `node "${fwd(eqDir)}/check.mjs"` }] }] },
+}));
 writeFileSync(path.join(root, '.claude', 'settings.local.json'), JSON.stringify({ hooks: { Stop: [{ matcher: '', hooks: [{ type: 'command', command: `node "${tool}/hooks/check.mjs"` }] }] } }));
 // a settings file that does not parse, so Claude Code reads nothing from it
 writeFileSync(path.join(root, '.claude', 'settings.json'), `{ "statusLine": { "command": "bash ${fwd(broken)}/s.sh" }, `);
@@ -59,7 +70,7 @@ ok('case is folded except on Linux', !!findLive(market.toUpperCase(), ctx) === (
 
 ok('worktree remove of a live folder is refused', /known_marketplaces\.json/.test(decide(`git -C "${fwd(root)}" worktree remove --force "${fwd(market)}"`, ctx) || ''));
 ok('git -C <live repo> with an idle target passes', decide(`git -C "${fwd(tool)}" worktree remove "${fwd(idle)}"`, ctx) === null);
-ok('rm -rf in MSYS spelling is refused', !!decide(`cd /tmp && rm -rf ${msys(market)}`, ctx));
+ok('rm -rf in MSYS spelling is refused', !!decide(`cd /tmp && rm -rf "${msys(market)}"`, ctx));
 ok('Remove-Item -Recurse with backslashes is refused', !!decide(`Remove-Item -LiteralPath '${market}' -Recurse -Force`, ctx));
 ok('a relative target resolves against cwd', !!decide('rm -r market-wt', ctx));
 ok('rm -rf of an idle folder passes', decide(`rm -rf "${fwd(idle)}" 2>/dev/null`, ctx) === null);
@@ -67,17 +78,43 @@ ok('variable worktree target is refused', /--check/.test(decide('for d in $LIST;
 ok('variable worktree target passes after --check', decide('node daemons/live-path-guard.mjs --check $LIST && for d in $LIST; do git worktree remove "$d"; done', ctx) === null);
 ok('a listing passes', decide(`ls "${fwd(market)}"`, ctx) === null);
 ok('rm of one file passes', decide(`rm "${fwd(market)}/notes.txt"`, ctx) === null);
-ok('rm -r as an echo argument passes', decide(`echo rm -r "${fwd(market)}"`, ctx) === null);
+ok('a quoted removal is one word and passes', decide(`echo "rm -rf ${fwd(market)}"`, ctx) === null);
 ok('git log of a live path passes', decide(`git log -- "${fwd(market)}"`, ctx) === null && decide(`git log --grep="cleanup; rm -r old" -- "${fwd(market)}"`, ctx) === null);
-ok('rm -r of a live path with spaces is refused', !!decide(`rm -r "${fwd(spaced)}"`, ctx) && !!decide(`rm -r ${fwd(dev)}/"plugin space"`, ctx) && !!decide(`rm -r ${fwd(dev)}/plugin\\ space`, ctx));
+ok('rm -r of a live path with spaces is refused', !!decide(`rm -r "${fwd(spaced)}"`, ctx) && !!decide(`rm -r "${fwd(dev)}"/"plugin space"`, ctx) && !!decide(`rm -r "${fwd(dev)}"/plugin\\ space`, ctx));
+// table row 2: the removal word wherever it stands in the segment, matched by file name; no wrapper list
+const RM_EXE = '"C:/Program Files/Git/usr/bin/rm.exe"';
+ok('a removal behind a wrapper or as a path is refused', [
+  `sudo -n rm -rf "${fwd(market)}"`, `env MODE=x rm -rf "${fwd(market)}"`, `command rm -rf "${fwd(market)}"`,
+  `/bin/rm -rf "${fwd(market)}"`, `${RM_EXE} -rf "${fwd(market)}"`, `sudo git worktree remove "${fwd(market)}"`,
+].every((c) => !!decide(c, ctx)));
+// table row 3: 2>&1 is a redirection, so the folder after it is still in the segment
+ok('a redirection before the folder does not end the command', !!decide(`rm -rf 2>&1 "${fwd(market)}"`, ctx));
+// table row 4: a live folder in another segment passes
+ok('a live folder in another segment passes', decide(`rm -rf "${fwd(idle)}" && cd "${fwd(market)}" && npm test`, ctx) === null);
+// table row 6, a written limit: an unquoted echo of a removal reads as a removal
+ok('an unquoted echo of a removal is refused (written limit)', !!decide(`echo rm -rf "${fwd(market)}"`, ctx));
+// table row 7: the 8 KB cut falls inside "<live>-old"; the partial word is dropped, not read as <live>
+const head = `rm -rf "${fwd(market)}`;
+const cut = ' '.repeat(8192 - head.length) + `${head}-old"`;
+ok('a word cut at 8 KB is dropped', cut.length > 8192 && decide(cut, ctx) === null);
+// table row 9: git -C on a bare drive root keeps its slash (c: alone would be drive-relative)
+const driveRoot = process.platform === 'win32' ? fwd(market).slice(0, 3) : '/';
+ok('git -C on a bare drive root resolves', !!decide(`git -C ${driveRoot} worktree remove "${fwd(market).slice(driveRoot.length)}"`, { ...ctx, cwd: root }));
+// table row 10: an absolute settings command word keeps the = in its path
+ok('an absolute settings word keeps its =', !!findLive(eqDir, ctx));
 ok('plugin is not plugin space', findLive(plain, ctx) === null && decide(`rm -r "${fwd(plain)}"`, ctx) === null);
 ok('a settings file that does not parse names nothing', findLive(broken, ctx) === null);
 ok('an unnamed child of a live folder passes, its parent is refused', decide(`rm -r "${fwd(market)}/cache"`, ctx) === null && !!decide(`rm -r "${fwd(dev)}"`, ctx));
 ok('git -C <dir> resolves a relative worktree target', !!decide(`git -C "${fwd(dev)}" worktree remove market-wt`, { ...ctx, cwd: root }) && !!decide(`git -C "${fwd(TMP)}" -C dev worktree remove market-wt`, { ...ctx, cwd: root }) && decide('git worktree remove market-wt', { ...ctx, cwd: root }) === null);
-ok('PowerShell keeps backslashes', !!decide(`Remove-Item ${market} -Recurse`, { ...ctx, tool: 'PowerShell' }));
+ok('PowerShell keeps backslashes', !!decide(`Remove-Item "${market}" -Recurse`, { ...ctx, tool: 'PowerShell' }));
 let late = null;
 try { decide(`rm -r "${fwd(market)}"`, { ...ctx, deadline: 0 }); } catch (e) { late = e; }
 ok('a check past its deadline throws, so the hook allows', /deadline/.test(String(late)), String(late));
+// table row 12: an answer ready only after the deadline is not written as a deny
+const livePayload = { tool_name: 'Bash', cwd: dev, tool_input: { command: `rm -r "${fwd(market)}"` } };
+ok('the deadline is checked again before the deny', typeof guard.hookOutput === 'function'
+  && /"deny"/.test(guard.hookOutput(livePayload, { ...ctx, deadline: Date.now() + 60000 }))
+  && guard.hookOutput(livePayload, { ...ctx, deadline: Date.now() + 60000, now: () => Infinity }) === '');
 
 const env = { ...process.env, USERPROFILE: home, HOME: home, CLAUDE_CONFIG_DIR: configDir, CLAUDE_PROJECT_DIR: root };
 const hook = (payload, extra = {}) => spawnSync(process.execPath, [HOOK], { input: payload, env: { ...env, ...extra }, encoding: 'utf8', timeout: 5000 });
