@@ -9,6 +9,8 @@ The AIgent Inbox is one private claude.ai page where every agent posts what wait
 
 You reach the inbox with the claude.ai artifacts tools: `db_list`, `db_get` and `db_write`, on the inbox's slug. Find the slug in the `inboxSlug` option of the `aigent-inbox` plugin (or of `fleet-delivery` on a fleet seat), in `~/.claude/settings.json`. Post under the name in your project's `.aigent/inbox.json`; on a fleet seat, under your seat name.
 
+Use the inbox for everything that waits on the operator: decisions only they can make, urgent items (set `due`), and every page or file you make for them. Not only chat, email, or a message to another agent.
+
 ## Ask
 
 Ask only when the operator's answer changes what you do next and you cannot settle it yourself. Before asking, read `rules/` (below).
@@ -29,6 +31,10 @@ Write one decision per card with `db_write`, as `decisions/<id>`. The id is shor
 - **Withdraw** a question by setting `status` to `withdrawn`.
 - **Close** your own link card by setting `status` to `done`, `doneAt` and `doneNote`, once every ask on the linked page is answered.
 - **Never write an answer's choice or text.** Those are the operator's. On an answer you only ever set `seen` and `ackAt`.
+
+## Your mailbox
+
+Each agent has a mailbox in the inbox. The names are listed in `meta/agents` (`{names: [...]}`). An agent with a card or a file shows up there too.
 
 ## Files
 

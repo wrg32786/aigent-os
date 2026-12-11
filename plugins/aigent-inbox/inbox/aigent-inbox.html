@@ -123,6 +123,8 @@ let box = "waiting", sel = null;
 const SLUG = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(location.hostname.split(".")[0]) ? location.hostname.split(".")[0] : "";
 const PK8 = [0x30, 0x2e, 0x02, 0x01, 0x00, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x04, 0x22, 0x04, 0x20];
 let key = null, pinnedFp = "", unlockFor = null, lockMsg = "";
+// Every agent gets a mailbox, posted or not: the roster in meta/agents, plus any agent with a card or a file.
+let roster = [];
 const b64u = (bytes) => btoa(String.fromCharCode(...new Uint8Array(bytes))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 const unb64u = (t) => Uint8Array.from(atob(t.replace(/-/g, "+").replace(/_/g, "/") + "===".slice((t.length + 3) % 4)), c => c.charCodeAt(0));
 // The exact text that is signed: the listener rebuilds it from the answer and verifies.
@@ -225,7 +227,7 @@ function mailboxes() {
     { id: "waiting", name: "Waiting", list: w.sort(byWait), hot: false },
     { id: "urgent", name: "Time-sensitive", list: w.filter(d => d.due).sort(byWait), hot: true },
   ];
-  const seats = [...new Set(live().map(d => str(d.seat)).filter(Boolean))].sort();
+  const seats = [...new Set([...roster, ...live().map(d => str(d.seat)), ...files.map(f => str(f.seat))].filter(Boolean))].sort();
   const kinds = [...new Set(live().map(d => str(d.kind)).filter(Boolean))];
   return { out, seats: seats.map(s => ({ id: "seat:" + s, name: s, list: w.filter(d => str(d.seat) === s).sort(byWait) })),
     kinds: kinds.map(k => ({ id: "kind:" + k, name: KINDS[k] || k, list: w.filter(d => str(d.kind) === k).sort(byWait) })),
@@ -320,7 +322,7 @@ function render() {
     return;
   }
   if (cur.files) { renderFiles(ml, cur); return; }
-  if (!cur.list.length) ml.append(el("p", "empty", cur.id === "done" ? "Nothing answered yet." : state === "ready" ? "Nothing waiting here." : ""));
+  if (!cur.list.length) ml.append(el("p", "empty", cur.id === "done" ? "Nothing answered yet." : state !== "ready" ? "" : cur.id.startsWith("seat:") ? "Nothing waiting from " + cur.name + " right now." : "Nothing waiting here."));
   if (!sel || !cur.list.some(d => d.id === sel)) sel = cur.list[0] ? cur.list[0].id : null;
   cur.list.forEach(d => {
     const a = answerOf(d);
@@ -481,7 +483,13 @@ render();
   db.collection("answers").onSnapshot(liveSnap("a", s => { answers = new Map(rows(s).map(a => [a.id, a])); }), fail);
   db.collection("rules").onSnapshot(liveSnap("r", s => { rules = rows(s); }), fail);
   db.collection("files").onSnapshot(liveSnap("f", s => { files = rows(s); }), fail);
-  db.collection("meta").onSnapshot(s => { const pin = s.docs.find(x => x.id === "pin"); pinnedFp = pin ? str((pin.data() || {}).fp) : ""; render(); }, () => {});
+  db.collection("meta").onSnapshot(s => {
+    const pin = s.docs.find(x => x.id === "pin"), agents = s.docs.find(x => x.id === "agents");
+    pinnedFp = pin ? str((pin.data() || {}).fp) : "";
+    const names = agents ? (agents.data() || {}).names : null;
+    roster = Array.isArray(names) ? names.map(str).filter(Boolean).slice(0, 30) : [];
+    render();
+  }, () => {});
 })();
 }
 </script>
