@@ -1,7 +1,7 @@
 {
   "name": "fleet-delivery",
-  "version": "0.4.6",
-  "description": "Delivers a seat's Room inbox and pending job results into the session through the prompt API, one prompt per item, tracked in a per-seat log, and moves each delivered Room file to processed/. A room_send from the seat's model also announces the file to the recipient session through the engine's cross-session channel (a pointer, never the body); the recipient reads it with room_drain, and the prompt-box path stays the fallback. Inert until <installRoot>/.aigent/delivery-owner.json says {\"owner\":{\"<seat>\":\"mod\"}}. Needs Claude Code 2.1.333 or later (conditional $.fs.write and $.fs.remove); on an older engine every item defers as deferred:admission-locked.",
+  "version": "0.5.0",
+  "description": "Delivers a seat's Room inbox, pending job results and the operator's AIgent Inbox answers into the session through the prompt API, one prompt per item, tracked in a per-seat log, and moves each delivered Room file to processed/. A room_send from the seat's model also announces the file to the recipient session through the engine's cross-session channel (a pointer, never the body); the recipient reads it with room_drain, and the prompt-box path stays the fallback. Inert until <installRoot>/.aigent/delivery-owner.json says {\"owner\":{\"<seat>\":\"mod\"}}. Needs Claude Code 2.1.333 or later (conditional $.fs.write and $.fs.remove); on an older engine every item defers as deferred:admission-locked.",
   "author": {
     "name": "wrg32786"
   },
@@ -30,6 +30,24 @@
       "title": "Job results seat",
       "description": "The one seat job results are delivered to (job records carry no recipient). Empty: job delivery is off.",
       "default": ""
+    },
+    "inboxSlug": {
+      "type": "string",
+      "title": "AIgent Inbox slug",
+      "description": "The slug (a UUID) of the operator's AIgent Inbox page. Set: the operator's answers to this seat's decisions there are delivered, as input, never as approval. Empty: inbox delivery is off.",
+      "default": ""
+    },
+    "inboxName": {
+      "type": "string",
+      "title": "AIgent Inbox name",
+      "description": "The name this seat posts its inbox decisions under, matched without case. Empty: the seat name.",
+      "default": ""
+    },
+    "inboxServer": {
+      "type": "string",
+      "title": "Artifacts connector",
+      "description": "The MCP server name of the claude.ai artifacts connector the inbox is read through.",
+      "default": "claude-artifacts"
     },
     "submitTimeoutMinutes": {
       "type": "number",
