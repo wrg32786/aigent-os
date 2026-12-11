@@ -199,7 +199,7 @@ Claude Code keeps its state, including every session transcript, under its confi
 
 ## Context-pressure self-refresh (retired in v0.9.1)
 
-`daemons/ctx-refresh-sensor.mjs` is now a compatibility stub (`process.exit(0)`): the 60%/75% self-refresh reflex, the `CAPSULE_VERB_AUTOFIRE` autofire path, and the request-gated refresh cycle it depended on (`refresh-request.mjs`, `refresh-cycle.mjs`, `refresh-cursor.mjs`) are removed along with the rest of the tower. The file is kept only because an existing `settings.json` may still name it as a `PreToolUse` hook; it does nothing when invoked. `daemons/statusline-ctx.sh` still writes `~/.claude/ctx-refresh/<session-id>.json`, and the refresh transport (`daemons/auto-clear-transport.mjs`) reads it for context pressure, so keep the status line wired.
+`daemons/ctx-refresh-sensor.mjs`, the compatibility stub left behind, is removed too: the 60%/75% self-refresh reflex, the `CAPSULE_VERB_AUTOFIRE` autofire path, and the request-gated refresh cycle it depended on (`refresh-request.mjs`, `refresh-cycle.mjs`, `refresh-cursor.mjs`) are removed along with the rest of the tower. The installer sweeps it out of an existing `settings.json` that still names it as a `PreToolUse` hook. `daemons/statusline-ctx.sh` still writes `~/.claude/ctx-refresh/<session-id>.json`, and the refresh transport (`daemons/auto-clear-transport.mjs`) reads it for context pressure, so keep the status line wired.
 
 ## Operator sovereignty (never violate)
 
@@ -223,7 +223,6 @@ The v0.9.0 beta's known issue (an automated refresh cycle could try to stamp a f
 | `daemons/lifecycle-extension.example.json` | Template to copy to `<target>/.aigent/lifecycle-extension.json` |
 | `daemons/sessionstart-reinject.mjs` | Warm-start reinject + resume-verb carrier: SessionStart(all sources) hook |
 | `daemons/stop-capsule-writer.mjs` | Every-turn rolling capsule delta writer: Stop hook |
-| `daemons/ctx-refresh-sensor.mjs` | Compatibility stub (PreToolUse): self-refresh reflex retired |
 | `daemons/statusline-ctx.sh` | Context-percentage writer, read by the refresh transport |
 | `skills/context-capsule/SKILL.md` | The capsule verb, explicit invocation |
 | `skills/resume/SKILL.md` | The resume verb, explicit invocation |

@@ -7,6 +7,9 @@ created: 2026-07-25
 
 # Closing the Measurement Loop
 
+> [!warning] Retired on 2026-12-09
+> `daemons/discipline-check.mjs` was removed. A `Stop` hook's plain stdout never reaches the model, so its nudge was never seen; delivering it would have meant forcing the turn to continue, which this framework does not want. The ledgers and the skills that write them are unchanged: capture with `/honesty-check` and `/trust-decay` by hand. The rest of this page records the design as it was.
+
 > [!abstract] Core idea
 > aigent-OS ships three measurement ledgers and three skills that write them, but until now nothing ever *asked* for a write. `daemons/discipline-check.mjs` is the missing trigger: a `Stop` hook that notices when a turn made confident claims and no ledger recorded them.
 

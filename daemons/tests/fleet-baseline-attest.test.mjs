@@ -404,15 +404,15 @@ test('settings stale against the manifest attest NONCOMPLIANT', () => {
     // What an install rendered from an older template looks like: valid JSON,
     // every path resolved, one newer hook simply never wired.
     parsed.hooks.PreToolUse = parsed.hooks.PreToolUse.filter(
-      (entry) => !JSON.stringify(entry).includes('gateguard.mjs'),
+      (entry) => !JSON.stringify(entry).includes('memory-budget-guard.mjs'),
     );
     writeFileSync(settings, `${JSON.stringify(parsed, null, 2)}\n`);
 
     const { verdict, output } = attest(root);
     assert.equal(verdict, 'NONCOMPLIANT', output);
-    assert.match(output, /settings hook daemons\/gateguard\.mjs not wired under event/);
+    assert.match(output, /settings hook daemons\/memory-budget-guard\.mjs not wired under event/);
     assert.equal(
-      output.match(/gateguard\.mjs/g)?.length,
+      output.match(/memory-budget-guard\.mjs/g)?.length,
       1,
       `a parsed missing hook should produce one structural finding:\n${output}`,
     );
@@ -425,7 +425,7 @@ test('an unparsed settings document keeps the raw missing-hook finding', () => {
     const settings = path.join(root, ...manifest.required_settings.path.split('/'));
     const parsed = JSON.parse(readFileSync(settings, 'utf8'));
     parsed.hooks.PreToolUse = parsed.hooks.PreToolUse.filter(
-      (entry) => !JSON.stringify(entry).includes('gateguard.mjs'),
+      (entry) => !JSON.stringify(entry).includes('memory-budget-guard.mjs'),
     );
     writeFileSync(settings, `${JSON.stringify(parsed, null, 2)},\n`);
 
@@ -436,7 +436,7 @@ test('an unparsed settings document keeps the raw missing-hook finding', () => {
       output,
     );
     assert.match(output, /settings JSON malformed: \.claude\/settings\.json/);
-    assert.match(output, /settings hook not wired: daemons\/gateguard\.mjs/);
+    assert.match(output, /settings hook not wired: daemons\/memory-budget-guard\.mjs/);
   });
 });
 
@@ -484,11 +484,11 @@ test('a required hook under the wrong matcher attests NONCOMPLIANT', () => {
     const settings = path.join(root, ...manifest.required_settings.path.split('/'));
     const parsed = JSON.parse(readFileSync(settings, 'utf8'));
     const preToolUse = parsed.hooks.PreToolUse;
-    const expectedTuple = preToolUse.find(({ matcher }) => matcher === 'Edit|Write|Bash');
+    const expectedTuple = preToolUse.find(({ matcher }) => matcher === 'Edit|Write');
     const hookIndex = expectedTuple.hooks.findIndex(({ command }) => (
-      command.includes('gateguard.mjs')
+      command.includes('memory-budget-guard.mjs')
     ));
-    assert.notEqual(hookIndex, -1, 'fixture includes the required gateguard hook');
+    assert.notEqual(hookIndex, -1, 'fixture includes the required memory-budget-guard hook');
     const [movedHook] = expectedTuple.hooks.splice(hookIndex, 1);
     preToolUse.find(({ matcher }) => matcher === 'Agent').hooks.push(movedHook);
     writeFileSync(settings, `${JSON.stringify(parsed, null, 2)}\n`);
@@ -499,7 +499,7 @@ test('a required hook under the wrong matcher attests NONCOMPLIANT', () => {
       { verdict: 'NONCOMPLIANT', status: 1 },
       output,
     );
-    assert.match(output, /settings hook .*daemons\/gateguard\.mjs.*matcher/);
+    assert.match(output, /settings hook .*daemons\/memory-budget-guard\.mjs.*matcher/);
   });
 });
 

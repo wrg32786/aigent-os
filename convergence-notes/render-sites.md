@@ -130,10 +130,6 @@ remain residue in this round and were not re-engineered.
 
 | ID | Site | Source → sink |
 |---|---|---|
-| JS-D01 | `daemons/discipline-check.mjs:67-74,121-132` | Stop-hook assistant text → confident-verb count (content is not echoed) → one model-facing discipline advisory. |
-| JS-D02 | `daemons/gateguard.mjs:108-118,186-191` | PreToolUse Edit `file_path` → `inert()` path in the Edit fact checklist → `permissionDecisionReason`. |
-| JS-D03 | `daemons/gateguard.mjs:121-131,186-191` | PreToolUse Write `file_path` → `inert()` path in the Write fact checklist → `permissionDecisionReason`. |
-| JS-D04 | `daemons/gateguard.mjs:57-73,134-152,195-202` | Bash command shape → a fixed destructive-command or first-command checklist → `permissionDecisionReason`; the raw command is only classified/keyed and is not rendered. |
 | JS-D05 | `daemons/memory-budget-guard.mjs:44-64,90-97`; `daemons/memory-hygiene/budget.mjs:89-106` | Proposed Write/Edit content plus current governed memory file → constrained basename and numeric size verdict → consolidation denial procedure. |
 | JS-D06 | `daemons/model-tier-guard.mjs:49-63,72-87,89-97` | Agent-definition `name`/`model` frontmatter plus requested model → quoted, bounded mismatch advisory or block reason. |
 | JS-D07 | `daemons/nightly-alerts.mjs:31-72,85-100,215-235`; `daemons/sessionstart-reinject.mjs:99-106` | Active nightly-alert ledger events/read errors → quoted code, summary, evidence, and file → immediate delivery and SessionStart alert lines. |
@@ -180,7 +176,6 @@ S9,269,364` | Candidate backlog or injection-guard exit code → fixed/numeric c
 | SH-D11 | `daemons/somatic/reflex-digest.sh:5-8` | Count of staged `MEMORY_CANDIDATES.md` rows → numeric `/digest` instruction. |
 | SH-D12 | `daemons/somatic/reflex-sweep.sh:5-10` | `HESTIA_SWEEP_LOG.md` presence/latest constrained date → fixed or numeric `/sweep-now` instruction. |
 | SH-D13 | `hooks/security-scan.sh:10-48` | PostToolUse response and tool name → known-pattern severity/count plus constrained tool token → model-facing untrusted-data warning; matched content is not echoed. |
-| SH-D14 | `hooks/suggest-compact.sh:5-17` | Session id-derived counter and threshold → numeric `/clear` efficiency suggestion. |
 | SH-D15 | `hooks/session-end-check.sh:1-5` | Session-end event → fixed `/context-capsule` reminder. |
 | SH-D16 | `daemons/codex-adapter.sh:48-55,82-85,107-122` | Operator CLI task argument → reason-gated intentional raw multiline value → Codex `exec` prompt (also recorded in the private run log). |
 | SH-D17 | `install.sh:407-451` | Repository `CLAUDE.md` → reason-gated raw managed block → installed `CLAUDE.md` procedure. |

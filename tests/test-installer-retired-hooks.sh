@@ -4,6 +4,7 @@
 # hook removed from the template stayed wired in every existing install forever. Caddy's two hooks
 # (daemons/caddy.sh on every prompt, daemons/caddy-detect-new-skill.sh after every Write/Edit) are
 # named in a retired set and dropped on merge. An operator's own hooks are never touched.
+# 2026-12-09: ctx-refresh-sensor, suggest-compact, discipline-check and gateguard joined the set.
 
 set -Eeuo pipefail
 
@@ -31,7 +32,7 @@ printf '# Kernel source\n' > "$FIXTURE/.claude/rules/aigent-os-kernel.md"
 TARGET="$WORK/target"
 mkdir -p "$TARGET/.claude"
 if command -v cygpath >/dev/null 2>&1; then TARGET="$(cygpath -m "$TARGET")"; fi
-# An install from before the retirement: both Caddy hooks wired, plus the operator's own hook.
+# An install from before the retirement: the retired hooks wired, plus the operator's own hook.
 cat > "$TARGET/.claude/settings.json" <<JSON
 {
   "hooks": {
@@ -41,9 +42,25 @@ cat > "$TARGET/.claude/settings.json" <<JSON
         { "type": "command", "command": "bash \"$TARGET/hooks/operator-own.sh\"", "timeout": 5 }
       ] }
     ],
+    "PreToolUse": [
+      { "matcher": "", "hooks": [
+        { "type": "command", "command": "node \"$TARGET/daemons/ctx-refresh-sensor.mjs\"", "timeout": 5 }
+      ] },
+      { "matcher": "Edit|Write|Bash", "hooks": [
+        { "type": "command", "command": "node \"$TARGET/daemons/gateguard.mjs\"", "timeout": 5 }
+      ] }
+    ],
     "PostToolUse": [
       { "matcher": "Write|Edit", "hooks": [
         { "type": "command", "command": "bash \"$TARGET/daemons/caddy-detect-new-skill.sh\"", "timeout": 5 }
+      ] },
+      { "matcher": "", "hooks": [
+        { "type": "command", "command": "bash \"$TARGET/hooks/suggest-compact.sh\"", "timeout": 5 }
+      ] }
+    ],
+    "Stop": [
+      { "matcher": "", "hooks": [
+        { "type": "command", "command": "node \"$TARGET/daemons/discipline-check.mjs\"", "timeout": 5 }
       ] }
     ]
   }
@@ -56,7 +73,10 @@ node -e 'JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"))' "$SETT
 
 grep -qE 'daemons/caddy\.sh' "$SETTINGS" && fail "caddy.sh is still wired: $(cat "$SETTINGS")"
 grep -qE 'caddy-detect-new-skill\.sh' "$SETTINGS" && fail "caddy-detect-new-skill.sh is still wired"
-printf '[1/%d] both Caddy hooks are removed from an existing install\n' "$TOTAL"
+for retired in ctx-refresh-sensor.mjs gateguard.mjs suggest-compact.sh discipline-check.mjs; do
+  grep -qF "$retired" "$SETTINGS" && fail "$retired is still wired: $(cat "$SETTINGS")"
+done
+printf '[1/%d] the retired hooks are removed from an existing install\n' "$TOTAL"
 
 grep -q 'hooks/operator-own.sh' "$SETTINGS" || fail "the operator's own hook was dropped"
 printf '[2/%d] the operator'"'"'s own hook is kept\n' "$TOTAL"
@@ -74,10 +94,11 @@ sed -n "/merge-settings.cjs\" <<'JS'/,/^JS$/p" "$ROOT/install.sh" | sed '1d;$d' 
 mkdir -p "$WORK/old/.claude"
 OLD="$WORK/old/.claude/settings.json"
 NEW="$WORK/new-settings.json"
-printf '{"hooks":{"UserPromptSubmit":[{"matcher":"","hooks":[{"type":"command","command":"bash \\"$CLAUDE_PROJECT_DIR/daemons/caddy.sh\\""},{"type":"command","command":"bash \\"/x/hooks/operator-own.sh\\""}]}]}}' > "$OLD"
+printf '{"hooks":{"UserPromptSubmit":[{"matcher":"","hooks":[{"type":"command","command":"bash \\"$CLAUDE_PROJECT_DIR/daemons/caddy.sh\\""},{"type":"command","command":"bash \\"/x/hooks/operator-own.sh\\""}]}],"Stop":[{"matcher":"","hooks":[{"type":"command","command":"node \\"$CLAUDE_PROJECT_DIR/daemons/discipline-check.mjs\\""}]}]}}' > "$OLD"
 printf '{"hooks":{"UserPromptSubmit":[{"matcher":"","hooks":[{"type":"command","command":"bash \\"/x/daemons/prompt-context.sh\\""}]}]}}' > "$NEW"
 NODE_OUT="$(node "$WORK/merge-settings.cjs" "$OLD" "$NEW" "$WORK/merged.json")"
 grep -q 'daemons/caddy.sh' "$WORK/merged.json" && fail "node merger kept caddy.sh: $(cat "$WORK/merged.json")"
+grep -q 'daemons/discipline-check.mjs' "$WORK/merged.json" && fail "node merger kept discipline-check.mjs: $(cat "$WORK/merged.json")"
 grep -q 'hooks/operator-own.sh' "$WORK/merged.json" || fail "node merger dropped the operator hook"
 grep -q '\[merge\] retired' <<<"$NODE_OUT" || fail "node merger retired silently"
 printf '[5/%d] the node merger retires the same hooks\n' "$TOTAL"

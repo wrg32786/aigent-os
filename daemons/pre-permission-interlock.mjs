@@ -1472,8 +1472,8 @@ function hookMain() {
     deny(reason);
     try { process.stderr.write(`${reason}\n`); } catch { /* stdout carried it */ }
     // Exit 2 as well as the JSON decision: if stdout could not be written, the
-    // exit code is what still blocks. gateguard.mjs and model-tier-guard.mjs
-    // use the same belt-and-braces pair.
+    // exit code is what still blocks. model-tier-guard.mjs uses the same
+    // belt-and-braces pair.
     process.exit(2);
   }
   process.exit(0);

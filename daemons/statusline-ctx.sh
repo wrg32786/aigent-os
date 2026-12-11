@@ -3,7 +3,7 @@
 #
 # The writer half of the ctx-refresh contract. On every statusline refresh it
 # persists the session's ground-truth context usage for
-# daemons/ctx-refresh-sensor.mjs (the readPct contract:
+# its readers, such as daemons/capsule-nudge.mjs (the readPct contract:
 #   ~/.claude/ctx-refresh/<session_id>.json  {"used_percentage": N, "ts": "..."}),
 # then delegates the visible status line unchanged.
 #

@@ -1364,9 +1364,16 @@ def hook_identity(hook):
 # other work. The node merger below carries the identical list and rule.
 # 2026-11-05: Caddy (13 to 22 s per prompt, cancelled at its limit; replaced by
 # daemons/prompt-context.sh, skill matching is native in Claude Code).
+# 2026-12-09: hooks whose output never reached the model or that did nothing: ctx-refresh-sensor
+# (an exit-0 stub), suggest-compact (PostToolUse stdout; the runner manages clears),
+# discipline-check (Stop stdout), gateguard (opt-in, enabled nowhere, a pause rather than a boundary).
 RETIRED_HOOK_IDENTITIES = {
     "daemons/caddy.sh",
     "daemons/caddy-detect-new-skill.sh",
+    "daemons/ctx-refresh-sensor.mjs",
+    "hooks/suggest-compact.sh",
+    "daemons/discipline-check.mjs",
+    "daemons/gateguard.mjs",
 }
 
 COMPOUND_COMMAND = re.compile(r"&&|\|\||[;|&\n`]|\$\(")
@@ -1613,6 +1620,10 @@ const hookIdentity = hook => {
 const RETIRED_HOOK_IDENTITIES = new Set([
   'daemons/caddy.sh',
   'daemons/caddy-detect-new-skill.sh',
+  'daemons/ctx-refresh-sensor.mjs',
+  'hooks/suggest-compact.sh',
+  'daemons/discipline-check.mjs',
+  'daemons/gateguard.mjs',
 ]);
 const COMPOUND_COMMAND = /&&|\|\||[;|&\n`]|\$\(/;
 const normPath = value => {

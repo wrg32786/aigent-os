@@ -614,7 +614,7 @@ The smallest **supported** host mechanism that would close them causally is a
 `PreToolUse` hook. Claude Code runs `PreToolUse` before the tool call and before
 the permission check, synchronously -- so a marker written there is *causally*
 before the dialog rather than concurrent with it. This repository already uses
-that mechanism (`daemons/gateguard.mjs`, `daemons/memory-budget-guard.mjs`,
+that mechanism (`daemons/memory-budget-guard.mjs`,
 `daemons/model-tier-guard.mjs`, wired in `.claude/settings.json.template`), so it
 would be reuse rather than invention.
 

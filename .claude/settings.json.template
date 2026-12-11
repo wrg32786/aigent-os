@@ -69,11 +69,6 @@
             "type": "command",
             "command": "node \"__AIGENT_ROOT__/daemons/pre-permission-interlock.mjs\" PreToolUse",
             "timeout": 8
-          },
-          {
-            "type": "command",
-            "command": "node \"__AIGENT_ROOT__/daemons/ctx-refresh-sensor.mjs\"",
-            "timeout": 5
           }
         ]
       },
@@ -83,16 +78,6 @@
           {
             "type": "command",
             "command": "node \"__AIGENT_ROOT__/daemons/model-tier-guard.mjs\"",
-            "timeout": 5
-          }
-        ]
-      },
-      {
-        "matcher": "Edit|Write|Bash",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "node \"__AIGENT_ROOT__/daemons/gateguard.mjs\"",
             "timeout": 5
           }
         ]
@@ -120,11 +105,6 @@
           {
             "type": "command",
             "command": "node \"__AIGENT_ROOT__/daemons/capsule-nudge.mjs\"",
-            "timeout": 5
-          },
-          {
-            "type": "command",
-            "command": "bash \"__AIGENT_ROOT__/hooks/suggest-compact.sh\"",
             "timeout": 5
           }
         ]
@@ -167,11 +147,6 @@
           {
             "type": "command",
             "command": "node \"__AIGENT_ROOT__/daemons/stop-capsule-writer.mjs\"",
-            "timeout": 5
-          },
-          {
-            "type": "command",
-            "command": "node \"__AIGENT_ROOT__/daemons/discipline-check.mjs\"",
             "timeout": 5
           }
         ]
