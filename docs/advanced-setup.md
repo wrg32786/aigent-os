@@ -28,6 +28,7 @@ grep -c "__AIGENT_ROOT__" .claude/settings.json  # should print 0
 | Hook | Event | Purpose |
 |------|-------|---------|
 | `daemons/prompt-context.sh` | UserPromptSubmit | Prints the `[CLOCK]` line and starts memory capture in the background |
+| `daemons/live-path-guard.mjs` | PreToolUse (Bash, PowerShell) | Refuses `git worktree remove`, `rm -r` or `Remove-Item -Recurse` of a literal folder that a plugin registry or a user or project settings file names, or that holds something one names. Fails open. `node daemons/live-path-guard.mjs --check <path>...` runs the same check for scripts |
 | `hooks/auto-capture.sh` | PostToolUse | Logs actions to daily note automatically |
 | `hooks/session-capture-summary.sh` | Stop | Writes session summary at conversation end |
 | `hooks/session-end-check.sh` | (not wired) | Legacy end-of-session check: present in the tree but NOT registered by the installer; superseded by the rolling capsule autosave (`daemons/stop-capsule-writer.mjs`); `/close` is retired |
