@@ -11,6 +11,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { HEADER, priceOf, tally, upsert } from '../../hooks/log-token-usage.mjs';
+import * as logger from '../../hooks/log-token-usage.mjs';
 import { transcriptPathFor } from '../auto-clear-transport.mjs';
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -26,7 +27,6 @@ test('current models are priced at their own rates, cache writes by TTL', () => 
   close(priceOf('claude-opus-5-5', { cache_creation_input_tokens: 2 * M, cache_creation: { ephemeral_5m_input_tokens: M, ephemeral_1h_input_tokens: M } }), 13);
   close(priceOf('claude-sonnet-5-5', { input_tokens: M, output_tokens: M, cache_read_input_tokens: M }), 12.1);
   close(priceOf('claude-fable-5-2', { input_tokens: M, output_tokens: M, cache_read_input_tokens: M }), 48.2);
-  close(priceOf('claude-opus-5', { input_tokens: M, output_tokens: M, cache_read_input_tokens: M }), 30.5);
   close(priceOf('claude-haiku-5-5', { input_tokens: 100_000, output_tokens: M }), 0.51);
   close(priceOf('claude-haiku-5-5', { input_tokens: 150_000, output_tokens: 1000 }), 0.0775);
   close(priceOf('claude-opus-5-5-20261101', { input_tokens: M }), 4);
@@ -36,6 +36,9 @@ test('a model with no price, or fast mode, is unpriced, never priced as another 
   assert.equal(priceOf('claude-opus-4-7', { input_tokens: M }), null);
   assert.equal(priceOf('claude-opus-5-6', { input_tokens: M }), null);
   assert.equal(priceOf('claude-opus-5-5', { input_tokens: M, speed: 'fast' }), null);
+  // No row whose price was not checked on the live page, and no inherited key.
+  assert.equal(priceOf('claude-opus-5', { input_tokens: M }), null);
+  for (const id of ['constructor', 'toString', '__proto__', 'hasOwnProperty']) assert.equal(priceOf(id, { input_tokens: M }), null, id);
 });
 
 test('one response written as several records counts once, with its last usage', () => {
@@ -95,4 +98,21 @@ test('the hook finds the transcript under the config dir, includes sub-agents an
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
+});
+
+test('an unreadable ledger is left as it is, and the ledger has one writer', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ledger-'));
+  try {
+    assert.equal(typeof logger.ledgerReadable, 'function', 'the logger checks the ledger before it writes');
+    assert.equal(logger.ledgerReadable(path.join(dir, 'missing.md')), true, 'a missing ledger may be created');
+    fs.writeFileSync(path.join(dir, 'usage_log.md'), '# Usage Log\n');
+    assert.equal(logger.ledgerReadable(path.join(dir, 'usage_log.md')), true);
+    // A directory at the ledger path cannot be read: the logger must not replace it with a fresh file.
+    fs.mkdirSync(path.join(dir, 'locked.md'));
+    assert.equal(logger.ledgerReadable(path.join(dir, 'locked.md')), false);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+  const sync = fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'sync-usage.sh'), 'utf8');
+  assert.doesNotMatch(sync, /appendFileSync|writeFileSync/, 'sync-usage.sh writes no ledger line');
 });

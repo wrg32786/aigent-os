@@ -12,7 +12,7 @@ This skill guides creation of distinctive, production-grade frontend interfaces 
 
 ## Context Gathering Protocol
 
-Design skills produce generic output without project context. You MUST have confirmed design context before doing any design work.
+Design skills produce generic output without project context, so confirm design context before design work, as the steps below describe.
 
 **Required context** (every design skill needs at minimum):
 - **Target audience**: Who uses this product and in what context?
@@ -21,7 +21,7 @@ Design skills produce generic output without project context. You MUST have conf
 
 Individual skills may require additional context. Check the skill's preparation section for specifics.
 
-**CRITICAL**: You cannot infer this context by reading the codebase. Code tells you what was built, not who it's for or what it should feel like. Only the creator can provide this context.
+Code tells you what was built, not who it is for or how it should feel, so prefer the creator's own word on context. Step 3 covers a run where nobody can answer.
 
 **Gathering order:**
 1. **Check current instructions (instant)**: If your loaded instructions already contain a **Design Context** section, proceed immediately.

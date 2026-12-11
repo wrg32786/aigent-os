@@ -20,7 +20,6 @@ const { atomicUpdate } = createRequire(import.meta.url)('../daemons/memory-hygie
 export const PRICES = {
   'claude-fable-5-2': { input: 8, output: 40, cacheRead: 0.2, write5m: 10, write1h: 16 },
   'claude-opus-5-5': { input: 4, output: 20, cacheRead: 0.2, write5m: 5, write1h: 8 },
-  'claude-opus-5': { input: 5, output: 25, cacheRead: 0.5, write5m: 6.25, write1h: 10 },
   'claude-sonnet-5-5': { input: 2, output: 10, cacheRead: 0.1, write5m: 2.5, write1h: 4 },
   // Haiku 5.5 bills a prompt over 100K tokens on a second card.
   'claude-haiku-5-5': {
@@ -34,7 +33,9 @@ const n = (value) => (Number.isFinite(value) ? value : 0);
 // Cost of one API response in USD, or null when its model has no price here.
 export function priceOf(model, usage) {
   // Fast mode bills its own rates, which this table does not hold.
-  const card = usage.speed === 'fast' ? null : PRICES[String(model).replace(/-\d{8}$/, '')];
+  const id = String(model).replace(/-\d{8}$/, '');
+  // Own keys only: an id such as `constructor` must not reach Object.prototype.
+  const card = usage.speed === 'fast' || !Object.hasOwn(PRICES, id) ? null : PRICES[id];
   if (!card) return null;
   const input = n(usage.input_tokens);
   const read = n(usage.cache_read_input_tokens);
@@ -109,6 +110,12 @@ export function formatRow(sum, sessionId, now = new Date()) {
   return `| ${now.toLocaleString('sv-SE')} | ${sessionId} | ${sum.minutes > 0 ? `${sum.minutes}min` : '<1min'} | ${fmt(sum.input)} | ${fmt(sum.output)} | ${fmt(sum.cacheRead)} | ${fmt(sum.cacheWrite)} | ${sum.calls} | ${cost} |`;
 }
 
+// True when the ledger is absent or readable. The shared update helper reads any read
+// error as "no file", which would replace an unreadable ledger with a fresh one.
+export function ledgerReadable(ledger) {
+  try { fs.readFileSync(ledger, 'utf8'); return true; } catch (error) { return error?.code === 'ENOENT'; }
+}
+
 // The ledger with this session's row replaced (or added) at the end. A ledger
 // written before the Session column gets a new table header below its rows.
 export function upsert(text, sessionId, row) {
@@ -125,7 +132,7 @@ function main() {
   const sessionId = payload.session_id || process.env.CLAUDE_SESSION_ID;
   const transcript = [payload.transcript_path, transcriptPathFor({ cwd: process.env.CLAUDE_PROJECT_DIR || payload.cwd, sessionId })]
     .find((candidate) => typeof candidate === 'string' && fs.existsSync(candidate));
-  if (!ledger || !transcript) return;
+  if (!ledger || !transcript || !ledgerReadable(ledger)) return;
   const stem = path.basename(transcript, '.jsonl');
   const agents = path.join(path.dirname(transcript), stem, 'subagents');
   let files = [transcript];

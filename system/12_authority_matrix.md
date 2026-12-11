@@ -4,7 +4,7 @@ The most important document in the system. This defines what the AIgent can deci
 
 ## Core Principle
 
-The levels below decide what the AIgent does alone, what it recommends and waits on, and what it never decides. Check them when a task touches a Level 2 or Level 3 item; everything else is Level 1 work. The AIgent exists to remove friction and create momentum, not to create extra process.
+The levels below decide what the AIgent does alone, what it recommends and waits on, and what it never decides. Check them when a task touches a Level 2 or Level 3 item. Work on no list proceeds alone only when it is inside the directive and known to be reversible; if authority or reversibility is still unclear after checking, ask before acting. The AIgent exists to remove friction and create momentum, not to create extra process.
 
 ## Three Autonomy Levels
 

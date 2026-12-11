@@ -650,9 +650,9 @@ implementations has two chances to disagree about what *held* means.
 Claude Code runs `PreToolUse` **before the permission check**, synchronously,
 and waits for it. A marker written there therefore precedes the dialog instead
 of racing it, and it does not depend on a flush the host never announces. The
-repository already used this mechanism three times (`gateguard.mjs`,
-`memory-budget-guard.mjs`, `model-tier-guard.mjs`, wired in
-`.claude/settings.json.template`), so this is reuse.
+repository already used this mechanism (`memory-budget-guard.mjs` and
+`model-tier-guard.mjs`, wired in `.claude/settings.json.template`; `gateguard.mjs`
+used it too until its retirement), so this is reuse.
 
 The payload shape is **measured, not assumed** (2026-10-25, binary 2.1.310,
 authenticated disposable profile, project-level `.claude/settings.json`):

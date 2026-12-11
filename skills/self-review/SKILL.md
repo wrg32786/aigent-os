@@ -5,7 +5,7 @@ description: "Spawn a reviewer with specific verification questions. Use when th
 
 # Self-Review
 
-Run an explicit second-pair-of-eyes pass on non-trivial work before declaring done. Quality of review depends on quality of question.
+Run an explicit second-pair-of-eyes pass when the operator asks for one, or before shipping a costly change that no test covers. Quality of review depends on quality of question.
 
 ## When to RUN self-review
 

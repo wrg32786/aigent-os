@@ -14,7 +14,7 @@ What it buys you, on that understanding:
 
 - **Fewer unauthorized actions**: the AI is instructed not to spend money, send messages, or take irreversible steps without explicit approval, and by default it complies
 - **Less scope creep**: written boundaries give the model something concrete to check itself against
-- **Better escalation**: uncertain situations get surfaced rather than guessed at
+- **Better escalation**: uncertain situations get surfaced rather than guessed at; work on no list whose authority or reversibility is still unclear after checking is asked about first
 
 What it does not buy you is prevention. For actions that must be *impossible* rather than merely discouraged, use Claude Code's own `permissions` settings (allow and deny rules are enforced by the harness, not by the model), plus ordinary operating-system controls: a dedicated account, no stored payment credentials, no ambient cloud tokens in the environment the hooks run in.
 

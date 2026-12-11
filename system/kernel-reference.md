@@ -29,11 +29,11 @@ Principal (You)
 
 ## Model Routing
 
-When spawning sub-agents, route to the cheapest model that can handle the task:
+This table picks the model once a task is worth delegating; it is not a reason to delegate. Reads and small lookups stay in the main session. When you do spawn a sub-agent, route it to the cheapest model that can handle the task:
 
 | Task type | Model | Examples |
 |-----------|-------|----------|
-| File reads, context loading, data fetching | haiku | Reading vault notes, pulling data |
+| Large read-only sweeps, bulk summaries | haiku | Indexing a vault, summarizing many files |
 | Comms polling, status checks, inbox reads | haiku | Unread summary, heartbeat checks |
 | Code exploration, codebase search | haiku or sonnet | Grep/glob research, finding files |
 | Writing, drafting, execution | sonnet | Replies, briefs, routine delegation |
