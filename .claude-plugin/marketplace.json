@@ -38,6 +38,16 @@
         "session",
         "capsule"
       ]
+    },
+    {
+      "name": "aigent-inbox",
+      "source": "./plugins/aigent-inbox",
+      "description": "The AIgent Inbox: the page setup publishes, and a listener that hands the operator's answers to the agent that asked, as input, between turns, once. Off where fleet-delivery serves the seat.",
+      "keywords": [
+        "inbox",
+        "decisions",
+        "hooks"
+      ]
     }
   ]
 }

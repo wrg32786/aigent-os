@@ -1,0 +1,28 @@
+{
+  "name": "aigent-inbox",
+  "version": "0.1.0",
+  "description": "The AIgent Inbox for sessions fleet-delivery does not serve: delivers the operator's answers to this agent's decisions in the inbox page as the next prompt, between turns, once, as input (never as approval). Ships the inbox page the setup publishes. Inert until inboxSlug and inboxName are set, and while <session root>/.aigent/delivery-owner.json names a seat as the fleet-delivery mod's.",
+  "author": {
+    "name": "wrg32786"
+  },
+  "userConfig": {
+    "inboxSlug": {
+      "type": "string",
+      "title": "AIgent Inbox slug",
+      "description": "The slug (a UUID) of the operator's AIgent Inbox page. Empty: the listener is off.",
+      "default": ""
+    },
+    "inboxName": {
+      "type": "string",
+      "title": "Agent name",
+      "description": "The name this agent posts its inbox decisions under, matched without case. Required: empty keeps the listener off.",
+      "default": ""
+    },
+    "inboxServer": {
+      "type": "string",
+      "title": "Artifacts connector",
+      "description": "The MCP server name of the claude.ai artifacts connector the inbox is read through.",
+      "default": "claude-artifacts"
+    }
+  }
+}

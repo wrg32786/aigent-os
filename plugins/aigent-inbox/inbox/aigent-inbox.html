@@ -1,0 +1,375 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AIgent Inbox</title>
+<meta name="claude:search" content="An email-style inbox where AI agents leave decisions that wait on one person. Mailboxes on the left sort items by agent, by kind and by urgency; a list shows each ask like a message; a reading pane holds Yes, More context, No and Reply. Also known as a decisions board or approvals inbox.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
+<style>
+/* VOICE: a calm mail client, quick to scan, nothing shouted.
+   IDEA: an email inbox; agents are senders, each ask is a message.
+   PICTURE: three panes, mailboxes, list, reading pane; on a phone, chips, list, full-screen message.
+   COLOUR and TYPE: paper white with ink, teal for yes, claret for no and urgency; IBM Plex Sans.
+   LAYOUT: rail 220px, list 380px, pane fills; below 860px one column at a time. */
+:root{color-scheme:light dark;
+  --bg:light-dark(#f6f5f1,#141413);--panel:light-dark(#ffffff,#1d1c1a);--ink:light-dark(#1d1c1a,#ecebe6);--mute:light-dark(#6b6862,#a6a39b);
+  --line:light-dark(#e4e1d9,#2e2c29);--sel:light-dark(#eef4f3,#1f2a29);--yes:light-dark(#0f7a6c,#3fb6a4);--no:light-dark(#a8324a,#e2708a);
+  --hot:light-dark(#a8324a,#e2708a);--chip:light-dark(#f0eee8,#26241f)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 "IBM Plex Sans",system-ui,sans-serif;overflow-x:clip}
+button{font:inherit;color:inherit}
+.app{display:grid;grid-template-columns:220px 380px minmax(0,1fr);height:100vh;height:100dvh}
+.rail{border-right:1px solid var(--line);padding:18px 10px;overflow:auto}
+.brand{font-weight:700;font-size:19px;padding:0 10px 4px}
+.sub{color:var(--mute);font-size:13px;padding:0 10px 14px}
+.box{display:flex;justify-content:space-between;align-items:center;width:100%;border:0;background:none;padding:8px 10px;border-radius:8px;cursor:pointer;text-align:left;font-size:14px}
+.box[aria-current=true]{background:var(--sel);font-weight:600}
+.box .c{color:var(--mute);font-variant-numeric:tabular-nums;font-size:13px}
+.box.hot .c{color:var(--hot);font-weight:600}
+.grp{color:var(--mute);font-size:12px;font-weight:600;padding:14px 10px 4px}
+.list{border-right:1px solid var(--line);overflow:auto;background:var(--panel)}
+.lh{position:sticky;top:0;background:var(--panel);border-bottom:1px solid var(--line);padding:14px 16px;font-weight:600;display:flex;justify-content:space-between;align-items:baseline;z-index:1}
+.lh small{color:var(--mute);font-weight:400}
+.msg{display:grid;grid-template-columns:34px minmax(0,1fr) auto;gap:4px 10px;width:100%;border:0;border-bottom:1px solid var(--line);background:none;padding:12px 16px;text-align:left;cursor:pointer}
+.msg[aria-selected=true]{background:var(--sel)}
+.av{width:34px;height:34px;border-radius:50%;display:grid;place-items:center;color:#fff;font-weight:600;font-size:14px;grid-row:span 2}
+.from{font-weight:600;font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.when{color:var(--mute);font-size:12px;white-space:nowrap}
+.subj{grid-column:2/4;font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.msg.unread .subj{font-weight:600}
+.msg.done .subj,.msg.done .from{color:var(--mute);font-weight:400}
+.tags{grid-column:2/4;display:flex;gap:6px;flex-wrap:wrap}
+.tag{font-size:11px;font-weight:600;border-radius:999px;padding:1px 8px;background:var(--chip);color:var(--mute)}
+.tag.hot{background:none;border:1px solid var(--hot);color:var(--hot)}
+.tag.ans{color:var(--yes)}
+.pane{overflow:auto;padding:26px clamp(18px,3vw,40px)}
+.back{display:none;border:0;background:none;color:var(--yes);font-weight:600;padding:0 0 14px;cursor:pointer}
+.ph{display:flex;align-items:center;gap:12px;margin-bottom:6px}
+.ph .who{font-weight:600}.ph .meta{color:var(--mute);font-size:13px}
+h1{font-size:clamp(22px,2.6vw,28px);line-height:1.2;margin:14px 0 10px;text-wrap:balance;font-weight:700}
+.ctx{max-width:68ch;margin:0 0 12px}
+.items{margin:0 0 14px;padding-inline-start:1.2em;max-width:68ch}.items li{margin:4px 0}
+.yes-does{max-width:68ch;padding:10px 14px;border-left:3px solid var(--yes);background:var(--panel);margin:0 0 14px}
+.yes-does b{color:var(--yes)}
+.more{max-width:68ch;color:var(--mute);margin:0 0 14px}
+.acts{display:flex;flex-wrap:wrap;gap:8px;margin:18px 0 10px}
+.acts button,.acts a{font-size:15px;font-weight:600;border-radius:8px;padding:10px 18px;min-height:44px;border:1px solid var(--line);background:var(--panel);cursor:pointer;text-decoration:none;color:var(--ink);display:inline-flex;align-items:center}
+.acts .y{background:var(--yes);border-color:var(--yes);color:#fff}
+.acts .n{color:var(--no)}
+.acts button:disabled{opacity:.5;cursor:default}
+button:focus-visible,a:focus-visible,textarea:focus-visible{outline:2px solid var(--yes);outline-offset:2px}
+textarea{width:100%;max-width:68ch;min-height:90px;font:inherit;font-size:16px;padding:10px;border:1px solid var(--line);border-radius:8px;background:var(--panel);color:var(--ink)}
+.rule{border:0;background:none;color:var(--mute);text-decoration:underline;cursor:pointer;padding:0;font-size:13px}
+.pick{display:flex;flex-wrap:wrap;gap:6px;align-items:center;font-size:13px;color:var(--mute);margin-top:8px}
+.pick button{border:1px solid var(--line);background:var(--chip);border-radius:999px;padding:4px 12px;cursor:pointer;font-size:13px}
+.answered{max-width:68ch;padding:12px 14px;border:1px solid var(--line);border-radius:8px;background:var(--panel)}
+.empty{color:var(--mute);padding:40px 20px;text-align:center}
+.note{color:var(--mute);font-size:13px;max-width:68ch;margin-top:26px}
+.state{color:var(--hot);font-size:13px;padding:0 10px 10px}
+.toast{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(16px + env(safe-area-inset-bottom,0px));background:var(--ink);color:var(--bg);padding:10px 16px;border-radius:10px;font-size:14px;max-width:calc(100% - 32px);z-index:5}
+.chips{display:none}
+@media(max-width:860px){
+  .app{display:block;height:auto}
+  .rail{display:none}
+  .chips{display:flex;gap:8px;overflow-x:auto;padding:12px 16px;border-bottom:1px solid var(--line);background:var(--bg);position:sticky;top:0;z-index:2}
+  .chips button{flex:none;border:1px solid var(--line);background:var(--panel);border-radius:999px;padding:7px 14px;font-size:14px;cursor:pointer;white-space:nowrap;min-height:40px}
+  .chips button[aria-current=true]{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+  .list{border-right:0}.lh{position:static}
+  .pane{display:none;padding:18px 16px 40px}
+  .app.reading .list,.app.reading .chips{display:none}
+  .app.reading .pane{display:block}
+  .back{display:inline-block}
+}
+@media (prefers-reduced-motion:no-preference){.msg{transition:background .15s}}
+</style>
+</head>
+<body>
+<div class="app" id="app">
+  <nav class="rail" aria-label="Mailboxes">
+    <div class="brand">AIgent Inbox</div>
+    <div class="sub">Decisions your agents are waiting on</div>
+    <div class="state" id="state" role="status" hidden></div>
+    <div id="boxes"></div>
+  </nav>
+  <div class="chips" id="chips" aria-label="Mailboxes"></div>
+  <section class="list" aria-label="Messages">
+    <div class="lh"><span id="lt">Waiting</span><small id="lc"></small></div>
+    <div id="msgs"></div>
+  </section>
+  <main class="pane" id="pane" aria-live="polite"></main>
+</div>
+<div class="toast" id="toast" hidden></div>
+
+<script>
+{
+// Items, answers and rules live in this page's database: agents write items, the page writes answers.
+const KINDS = { ship: "Ship", fleet: "Fleet", money: "Money", content: "Content" };
+const COLORS = ["#0f7a6c", "#5b4bb0", "#b5622a", "#2f6db5", "#a8324a", "#5e7a1f", "#7a3f8c", "#2a7f9c"];
+let items = [], answers = new Map(), rules = [], files = [];
+let db = null, state = "loading", errCode = "";
+const loaded = { d: false, a: false, r: false, f: false };
+let box = "waiting", sel = null;
+const open = { more: new Set(), reply: new Set(), rule: new Set() };
+const busy = new Set();
+
+const el = (tag, cls, text) => { const n = document.createElement(tag); if (cls) n.className = cls; if (text != null) n.textContent = String(text); return n; };
+const str = (v) => (typeof v === "string" ? v : "");
+const num = (v, d) => (typeof v === "number" && isFinite(v) ? v : d);
+function ago(ms) {
+  const m = Math.max(1, Math.round((Date.now() - num(ms, Date.now())) / 60e3));
+  if (m < 60) return m + "m";
+  const h = Math.floor(m / 60);
+  return h < 48 ? h + "h" : Math.floor(h / 24) + "d";
+}
+function color(seat) { let h = 0; for (const c of str(seat)) h = (h * 31 + c.charCodeAt(0)) >>> 0; return COLORS[h % COLORS.length]; }
+function toast(text) { const t = document.getElementById("toast"); t.textContent = text; t.hidden = false; clearTimeout(toast.t); toast.t = setTimeout(() => { t.hidden = true; }, 2600); }
+const rev = (d) => num(d.rev, 1);
+const answerOf = (d) => { const a = answers.get(d.id); return a && num(a.rev, 1) === rev(d) ? a : null; };
+const live = () => items.filter(d => str(d.status) !== "withdrawn");
+const closed = (d) => str(d.status) === "done";
+const waiting = () => live().filter(d => !answerOf(d) && !closed(d));
+const doneAt = (d) => { const a = answerOf(d); return a ? num(a.at, 0) : num(d.doneAt, 0); };
+const isLink = (d) => /^https:\/\/claude\.ai\//.test(str(d.link));
+const byWait = (a, b) => (b.due ? 1 : 0) - (a.due ? 1 : 0) || num(a.waitingSince, 0) - num(b.waitingSince, 0);
+
+// Mailboxes: fixed ones, then one per agent and per kind that has items.
+function mailboxes() {
+  const w = waiting();
+  const done = live().filter(d => answerOf(d) || closed(d));
+  const out = [
+    { id: "waiting", name: "Waiting", list: w.sort(byWait), hot: false },
+    { id: "urgent", name: "Time-sensitive", list: w.filter(d => d.due).sort(byWait), hot: true },
+  ];
+  const seats = [...new Set(live().map(d => str(d.seat)).filter(Boolean))].sort();
+  const kinds = [...new Set(live().map(d => str(d.kind)).filter(Boolean))];
+  return { out, seats: seats.map(s => ({ id: "seat:" + s, name: s, list: w.filter(d => str(d.seat) === s).sort(byWait) })),
+    kinds: kinds.map(k => ({ id: "kind:" + k, name: KINDS[k] || k, list: w.filter(d => str(d.kind) === k).sort(byWait) })),
+    files: { id: "files", name: "Files", files: true, count: files.filter(f => !f.openedAt).length, list: [...files].sort((a, b) => num(b.madeAt, 0) - num(a.madeAt, 0)) },
+    done: { id: "done", name: "Answered", list: done.sort((a, b) => doneAt(b) - doneAt(a)) } };
+}
+
+async function save(d, choice, text) {
+  if (!db || busy.has(d.id)) return false;
+  busy.add(d.id); render();
+  try {
+    await db.collection("answers").doc(d.id).set({ decision: d.id, rev: rev(d), q: str(d.q), yes: str(d.yes), seat: str(d.seat), choice, text: text || "", at: Date.now(), seen: false });
+    return true;
+  } catch (e) { toast("Not saved (" + ((e && e.code) || "error") + "). Try again."); return false; }
+  finally { busy.delete(d.id); render(); }
+}
+async function answer(d, choice, text) {
+  if (await save(d, choice, text)) {
+    toast(choice === "More context" ? "Asked " + str(d.seat) + " for more context" : "Sent to " + str(d.seat) + ": " + (text || choice));
+    const next = waiting().sort(byWait)[0];
+    sel = next ? next.id : null; render();
+  }
+}
+async function addRule(d, how) {
+  if (!db) return;
+  try { await db.collection("rules").add({ kind: str(d.kind), what: str(d.q).replace(/\?$/, ""), answer: how, at: Date.now() }); }
+  catch (e) { toast("Rule not saved (" + ((e && e.code) || "error") + ")."); return; }
+  await answer(d, how + " (rule)");
+}
+async function undo(d) {
+  if (!db) return;
+  try { await db.collection("answers").doc(d.id).delete(); toast("Undone. It is back in Waiting."); } catch (e) { toast("Not undone."); }
+}
+async function dropRule(r) {
+  if (!db) return;
+  try { await db.collection("rules").doc(r.id).delete(); toast("Rule removed."); } catch (e) { toast("Not removed."); }
+}
+
+function boxButton(b, chip) {
+  const n = b.count != null ? b.count : b.list.length;
+  const x = el("button", chip ? null : "box" + (b.hot && n ? " hot" : ""));
+  x.type = "button"; x.setAttribute("aria-current", String(box === b.id));
+  if (chip) x.textContent = b.name + (n ? " " + n : "");
+  else x.append(el("span", null, b.name), el("span", "c", n || ""));
+  x.addEventListener("click", () => { box = b.id; sel = null; document.getElementById("app").classList.remove("reading"); render(); });
+  return x;
+}
+
+function render() {
+  const mb = mailboxes();
+  const all = [...mb.out, mb.files, ...mb.seats, ...mb.kinds, mb.done, { id: "rules", name: "Rules", list: rules }];
+  const cur = all.find(b => b.id === box) || mb.out[0];
+  // Rail
+  const bx = document.getElementById("boxes"); bx.textContent = "";
+  mb.out.forEach(b => bx.append(boxButton(b)));
+  bx.append(boxButton(mb.files));
+  if (mb.seats.length) { bx.append(el("div", "grp", "By agent")); mb.seats.forEach(b => bx.append(boxButton(b))); }
+  if (mb.kinds.length) { bx.append(el("div", "grp", "By kind")); mb.kinds.forEach(b => bx.append(boxButton(b))); }
+  bx.append(el("div", "grp", "Filed")); bx.append(boxButton(mb.done)); bx.append(boxButton({ id: "rules", name: "Rules", list: rules }));
+  // Chips (phone)
+  const ch = document.getElementById("chips"); ch.textContent = "";
+  [...mb.out, mb.files, ...mb.seats, mb.done, { id: "rules", name: "Rules", list: rules }].forEach(b => ch.append(boxButton(b, true)));
+  // State line
+  const st = document.getElementById("state");
+  st.textContent = state === "ready" ? "" : state === "loading" ? "Loading..." : state === "slow" ? "Can't reach the inbox right now; this may be out of date."
+    : state === "offline" ? "This view can't reach the inbox's saved data. Open it on claude.ai while signed in." : "The inbox stopped updating (" + errCode + "). Reload the page.";
+  st.hidden = !st.textContent;
+  // List
+  document.getElementById("lt").textContent = cur.name;
+  document.getElementById("lc").textContent = cur.id === "rules" ? rules.length + " standing" : cur.files ? (cur.count ? cur.count + " new of " : "") + cur.list.length : cur.list.length ? cur.list.length + (cur.id === "done" ? " answered" : " waiting") : "";
+  const ml = document.getElementById("msgs"); ml.textContent = "";
+  if (cur.id === "rules") { renderRules(ml); renderPane(null); return; }
+  if (cur.files) { renderFiles(ml, cur); return; }
+  if (!cur.list.length) ml.append(el("p", "empty", cur.id === "done" ? "Nothing answered yet." : state === "ready" ? "Nothing waiting here." : ""));
+  if (!sel || !cur.list.some(d => d.id === sel)) sel = cur.list[0] ? cur.list[0].id : null;
+  cur.list.forEach(d => {
+    const a = answerOf(d);
+    const r = el("button", "msg" + (a || closed(d) ? " done" : " unread")); r.type = "button"; r.setAttribute("aria-selected", String(d.id === sel));
+    const av = el("span", "av", str(d.seat).slice(0, 1).toUpperCase()); av.style.background = color(d.seat);
+    const tags = el("span", "tags");
+    if (d.due) tags.append(el("span", "tag hot", "By " + str(d.due)));
+    if (num(d.batch, 0) > 1) tags.append(el("span", "tag", d.batch + " in one"));
+    if (isLink(d)) tags.append(el("span", "tag", "Answer on its page"));
+    if (a) tags.append(el("span", "tag ans", str(a.choice)));
+    else if (closed(d)) tags.append(el("span", "tag ans", "Closed"));
+    r.append(av, el("span", "from", str(d.seat)), el("span", "when", a || closed(d) ? ago(doneAt(d)) : ago(d.waitingSince)), el("span", "subj", str(d.q)), tags);
+    r.addEventListener("click", () => { sel = d.id; document.getElementById("app").classList.add("reading"); render(); document.getElementById("pane").scrollTop = 0; });
+    ml.append(r);
+  });
+  renderPane(cur.list.find(d => d.id === sel) || null);
+}
+
+// Files: pages and files the agents made for you. Unread until you open one, like mail.
+const FILE_KINDS = { page: "Page", doc: "Doc", report: "Report", file: "File" };
+async function markOpened(f, at) {
+  if (!db) return;
+  try { await db.collection("files").doc(f.id).update({ openedAt: at }); }
+  catch (e) { toast("Not saved (" + ((e && e.code) || "error") + ")."); }
+}
+function renderFiles(ml, cur) {
+  if (!cur.list.length) ml.append(el("p", "empty", state === "ready" ? "No files yet. Pages and files your agents make for you land here." : ""));
+  if (!sel || !cur.list.some(f => f.id === sel)) sel = cur.list[0] ? cur.list[0].id : null;
+  cur.list.forEach(f => {
+    const r = el("button", "msg" + (f.openedAt ? " done" : " unread")); r.type = "button"; r.setAttribute("aria-selected", String(f.id === sel));
+    const av = el("span", "av", str(f.seat).slice(0, 1).toUpperCase()); av.style.background = color(f.seat);
+    const tags = el("span", "tags");
+    if (!f.openedAt) tags.append(el("span", "tag hot", "New"));
+    tags.append(el("span", "tag", FILE_KINDS[str(f.kind)] || "File"));
+    r.append(av, el("span", "from", str(f.seat)), el("span", "when", ago(f.madeAt)), el("span", "subj", str(f.title)), tags);
+    r.addEventListener("click", () => { sel = f.id; document.getElementById("app").classList.add("reading"); render(); document.getElementById("pane").scrollTop = 0; });
+    ml.append(r);
+  });
+  renderFilePane(cur.list.find(f => f.id === sel) || null);
+}
+function renderFilePane(f) {
+  const p = document.getElementById("pane"); p.textContent = "";
+  const back = el("button", "back", "← Files"); back.type = "button";
+  back.addEventListener("click", () => { document.getElementById("app").classList.remove("reading"); });
+  p.append(back);
+  if (!f) { p.append(el("p", "empty", "Pick a file.")); return; }
+  const head = el("div", "ph"); const av = el("span", "av", str(f.seat).slice(0, 1).toUpperCase()); av.style.background = color(f.seat);
+  const who = el("div"); who.append(el("div", "who", str(f.seat)), el("div", "meta", "Made " + ago(f.madeAt) + " ago · " + (FILE_KINDS[str(f.kind)] || "File") + " · " + (f.openedAt ? "opened " + ago(f.openedAt) + " ago" : "not opened yet")));
+  head.append(av, who); p.append(head, el("h1", null, str(f.title)));
+  if (f.note) p.append(el("p", "ctx", str(f.note)));
+  const acts = el("div", "acts");
+  if (/^https:\/\//.test(str(f.link))) {
+    const go = el("a", "y", "Open"); go.href = str(f.link); go.target = "_blank"; go.rel = "noopener";
+    go.addEventListener("click", () => { if (!f.openedAt) markOpened(f, Date.now()); });
+    acts.append(go);
+  } else if (f.link) {
+    p.append(el("p", "more", "Saved on your computer at " + str(f.link)));
+    if (!f.openedAt) { const m = el("button", null, "Mark as read"); m.type = "button"; m.disabled = !db; m.addEventListener("click", () => markOpened(f, Date.now())); acts.append(m); }
+  }
+  if (f.openedAt) { const u = el("button", null, "Mark as unread"); u.type = "button"; u.disabled = !db; u.addEventListener("click", () => markOpened(f, null)); acts.append(u); }
+  p.append(acts);
+}
+
+function renderRules(ml) {
+  if (!rules.length) { ml.append(el("p", "empty", "No standing answers. Use \"Don't ask me about this kind again\" on any message.")); return; }
+  rules.forEach(r => {
+    const row = el("div", "msg"); row.style.cursor = "default";
+    const av = el("span", "av", "R"); av.style.background = "#6b6862";
+    const x = el("button", "rule", "Ask me again"); x.type = "button"; x.disabled = !db; x.addEventListener("click", () => dropRule(r));
+    row.append(av, el("span", "from", str(r.what)), x, el("span", "subj", (KINDS[str(r.kind)] || "Other") + ": " + str(r.answer)));
+    ml.append(row);
+  });
+}
+
+function renderPane(d) {
+  const p = document.getElementById("pane"); p.textContent = "";
+  const back = el("button", "back", "← Inbox"); back.type = "button";
+  back.addEventListener("click", () => { document.getElementById("app").classList.remove("reading"); });
+  p.append(back);
+  if (!d) { p.append(el("p", "empty", box === "rules" ? "Rules answer for you, so those asks never reach this inbox." : "Pick a message.")); p.append(foot()); return; }
+  const a = answerOf(d);
+  const head = el("div", "ph"); const av = el("span", "av", str(d.seat).slice(0, 1).toUpperCase()); av.style.background = color(d.seat);
+  const who = el("div"); who.append(el("div", "who", str(d.seat)), el("div", "meta", "Waiting " + ago(d.waitingSince) + (d.due ? " · decide by " + str(d.due) : "") + " · " + (KINDS[str(d.kind)] || "Other")));
+  head.append(av, who); p.append(head, el("h1", null, str(d.q)), el("p", "ctx", str(d.ctx)));
+  if (Array.isArray(d.items)) { const ul = el("ul", "items"); d.items.forEach(i => ul.append(el("li", null, str(i)))); p.append(ul); }
+  const off = !db || busy.has(d.id);
+  if (closed(d) && !a) {
+    const box2 = el("div", "answered");
+    box2.append(el("div", null, "Closed by " + str(d.seat) + (d.doneNote ? ": " + str(d.doneNote) : "")), el("div", "meta", ago(doneAt(d)) + " ago"));
+    p.append(box2);
+    if (isLink(d)) { const acts = el("div", "acts"); const go = el("a", null, str(d.linkText) || "Open the page"); go.href = str(d.link); go.target = "_blank"; go.rel = "noopener"; acts.append(go); p.append(acts); }
+  } else if (isLink(d)) {
+    if (d.more) p.append(el("p", "more", str(d.more)));
+    const acts = el("div", "acts");
+    const go = el("a", "y", str(d.linkText) || "Open the page to answer"); go.href = str(d.link); go.target = "_blank"; go.rel = "noopener";
+    const done = el("button", null, "Done, I answered there"); done.type = "button"; done.disabled = off || !!a;
+    done.addEventListener("click", () => answer(d, "Answered on the page"));
+    acts.append(go, done); p.append(acts);
+  } else if (a) {
+    const box2 = el("div", "answered");
+    box2.append(el("div", null, "You answered: " + str(a.choice) + (a.text ? " “" + str(a.text) + "”" : "")),
+      el("div", "meta", (a.seen ? "Picked up by " + str(d.seat) : "Not picked up yet") + " · " + ago(a.at) + " ago"));
+    if (!a.seen) { const u = el("button", "rule", "Undo"); u.type = "button"; u.disabled = !db; u.addEventListener("click", () => undo(d)); box2.append(u); }
+    p.append(box2);
+  } else {
+    const y = el("p", "yes-does"); y.append(el("b", null, "Yes means: "), document.createTextNode(str(d.yes))); p.append(y);
+    if (open.more.has(d.id)) p.append(el("p", "more", str(d.more)));
+    const acts = el("div", "acts");
+    const b = (label, cls, fn) => { const x = el("button", cls, label); x.type = "button"; x.disabled = off; x.addEventListener("click", fn); acts.append(x); };
+    b("Yes", "y", () => answer(d, "Yes"));
+    b(open.more.has(d.id) ? "Still need more" : "More context", null, () => { if (open.more.has(d.id)) answer(d, "More context"); else { open.more.add(d.id); render(); } });
+    b("No", "n", () => answer(d, "No"));
+    b("Reply", null, () => { open.reply.has(d.id) ? open.reply.delete(d.id) : open.reply.add(d.id); render(); });
+    p.append(acts);
+    if (open.reply.has(d.id)) {
+      const ta = el("textarea"); ta.id = "reply-" + d.id; ta.placeholder = "Your answer or question for " + str(d.seat);
+      const send = el("button", "y", "Send to " + str(d.seat)); send.type = "button"; send.disabled = off;
+      send.addEventListener("click", () => { const v = ta.value.trim(); if (v) answer(d, "Reply", v); else ta.focus(); });
+      const row = el("div", "acts"); row.append(send); p.append(ta, row);
+    }
+    const rl = el("button", "rule", "Don't ask me about this kind again"); rl.type = "button"; rl.disabled = off;
+    rl.addEventListener("click", () => { open.rule.has(d.id) ? open.rule.delete(d.id) : open.rule.add(d.id); render(); });
+    p.append(rl);
+    if (open.rule.has(d.id)) {
+      const pk = el("div", "pick"); pk.append(el("span", null, "From now on, for work that can be undone:"));
+      ["Always yes", "Always no"].forEach(h => { const x = el("button", null, h); x.type = "button"; x.disabled = off; x.addEventListener("click", () => addRule(d, h)); pk.append(x); });
+      p.append(pk);
+    }
+  }
+  p.append(foot());
+}
+function foot() { return el("p", "note", "A Yes here is your go-ahead for work that can be undone, and the agent acts on it without asking again. A push, payment or public post still needs your typed word in that agent's chat, until signed answers ship."); }
+
+render();
+(async () => {
+  const timer = setTimeout(() => { if (state === "loading") { state = "slow"; render(); } }, 10000);
+  try { db = (typeof claude !== "undefined" && claude && typeof claude.use === "function") ? await claude.use("db") : null; } catch { db = null; }
+  if (!db) { clearTimeout(timer); state = "offline"; render(); return; }
+  const fail = (e) => { clearTimeout(timer); state = "error"; errCode = (e && e.code) || "error"; render(); };
+  const liveSnap = (key, apply) => (snap) => {
+    apply(snap);
+    if (!snap.metadata.fromCache) loaded[key] = true;
+    if (loaded.d && loaded.a && loaded.r && loaded.f && state !== "error") { clearTimeout(timer); state = "ready"; }
+    render();
+  };
+  const rows = (snap) => snap.docs.map(x => ({ ...(x.data() || {}), id: x.id }));
+  db.collection("decisions").onSnapshot(liveSnap("d", s => { items = rows(s); }), fail);
+  db.collection("answers").onSnapshot(liveSnap("a", s => { answers = new Map(rows(s).map(a => [a.id, a])); }), fail);
+  db.collection("rules").onSnapshot(liveSnap("r", s => { rules = rows(s); }), fail);
+  db.collection("files").onSnapshot(liveSnap("f", s => { files = rows(s); }), fail);
+})();
+}
+</script>
+</body>
+</html>
