@@ -17,7 +17,7 @@ Do these steps in order. Ask the person one thing, in step 4. If a step fails, s
 You need the claude.ai artifacts tools: `publish_files` (or `publish_version`), `declare_capabilities`, `db_write`, `db_list` and `get_artifact`. Claude Code has them when it is signed in to a claude.ai account.
 
 - If you do not have them, stop. Tell the person the inbox needs Claude Code signed in with their claude.ai account.
-- If the `aigent-inbox@aigent-os` plugin already has an `inboxSlug` option set, the inbox exists. Open it with `get_artifact` on that slug and its `url`, then stop.
+- If the `aigent-inbox@aigent-os` plugin already has an `inboxSlug` option set in `~/.claude/settings.json`, the inbox exists. Skip to step 4 to name this project's agent if `.aigent/inbox.json` is missing, then open the inbox: `get_artifact` on that slug gives its `url`.
 
 ### 2. Install the plugin
 
@@ -54,14 +54,22 @@ The agent rules come from the `aigent-inbox` skill in aigent-os. Outside aigent-
 
 The page stays private to the person's account. Do not share it.
 
-### 4. Name the agent and set the options
+### 4. Set the slug and name the agent
 
-1. Ask the person one question: what name should this agent sign its messages with? Offer the project folder's name as the default. Each agent on the machine needs a different name.
-2. Set the plugin's options in `~/.claude/settings.json`. Edit the JSON, keep every other key, and never print the file:
+1. Set the slug once per machine in `~/.claude/settings.json`. Edit the JSON, keep every other key, and never print the file:
 
 ```json
-"pluginConfigs": { "aigent-inbox@aigent-os": { "options": { "inboxSlug": "<slug>", "inboxName": "<name>" } } }
+"pluginConfigs": { "aigent-inbox@aigent-os": { "options": { "inboxSlug": "<slug>" } } }
 ```
+
+2. Ask the person one question: what name should this agent sign its messages with? Offer the project folder's name as the default. Each agent on the machine needs a different name.
+3. Write `<project folder>/.aigent/inbox.json`:
+
+```json
+{ "name": "<name>" }
+```
+
+The name lives in the project, so only sessions opened in this project act as this agent. Other projects stay off until they get their own file. Sessions that are not interactive (`claude -p`) stay off.
 
 ### 5. Put a welcome file in it
 

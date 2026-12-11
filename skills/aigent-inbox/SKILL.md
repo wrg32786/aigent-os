@@ -7,7 +7,7 @@ description: "Post decisions that wait on the operator, and files made for them,
 
 The AIgent Inbox is one private claude.ai page where every agent posts what waits on the operator. The operator answers there, from a desk or a phone. The listener hands each answer to the agent that asked as its next prompt.
 
-You reach the inbox with the claude.ai artifacts tools: `db_list`, `db_get` and `db_write`, on the inbox's slug. Find the slug in the `inboxSlug` option of the `aigent-inbox` plugin, or of `fleet-delivery` on a fleet seat. Post under the name in the `inboxName` option. On a fleet seat, post under your seat name.
+You reach the inbox with the claude.ai artifacts tools: `db_list`, `db_get` and `db_write`, on the inbox's slug. Find the slug in the `inboxSlug` option of the `aigent-inbox` plugin (or of `fleet-delivery` on a fleet seat), in `~/.claude/settings.json`. Post under the name in your project's `.aigent/inbox.json`; on a fleet seat, under your seat name.
 
 ## Ask
 
@@ -27,7 +27,7 @@ Write one decision per card with `db_write`, as `decisions/<id>`. The id is shor
 - **items**: add a short list only when the card asks about several things at once.
 - **Withdraw** a question by setting `status` to `withdrawn`.
 - **Close** your own link card by setting `status` to `done`, `doneAt` and `doneNote`, once every ask on the linked page is answered.
-- **Never write `answers/`.** It holds only the operator's own answers.
+- **Never write an answer's choice or text.** Those are the operator's. On an answer you only ever set `seen` and `ackAt`.
 
 ## Files
 
@@ -57,7 +57,7 @@ An answer arrives as a prompt that starts `[AIgent Inbox: decision <id>, rev <n>
 `rules/` holds the operator's standing answers, such as "Always yes" for a kind of question.
 
 - A rule answers for them only for work that can be undone.
-- When you proceed under a rule, close the card: `status` `done`, `doneAt`, and `doneNote` set to "answered by your rule: <the rule>". The operator then sees what ran without them.
+- When a rule answers for them, post the card as usual, then close it at once: `status` `done`, `doneAt`, and `doneNote` set to "answered by your rule: <the rule>". The operator then sees what ran without them.
 - A rule never covers a push, a payment or a public post.
 
 ## Set up or open the inbox

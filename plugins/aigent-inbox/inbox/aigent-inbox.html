@@ -155,7 +155,7 @@ async function save(d, choice, text) {
   if (!db || busy.has(d.id)) return false;
   busy.add(d.id); render();
   try {
-    await db.collection("answers").doc(d.id).set({ decision: d.id, rev: rev(d), q: str(d.q), yes: str(d.yes), seat: str(d.seat), choice, text: text || "", at: Date.now(), seen: false });
+    await db.collection("answers").doc(d.id).set({ decision: d.id, rev: rev(d), q: str(d.q), yes: str(d.yes), seat: str(d.seat), choice, text: text || "", at: Math.max(Date.now(), num(d.waitingSince, 0) + 1), seen: false });
     return true;
   } catch (e) { toast("Not saved (" + ((e && e.code) || "error") + "). Try again."); return false; }
   finally { busy.delete(d.id); render(); }
@@ -169,7 +169,7 @@ async function answer(d, choice, text) {
 }
 async function addRule(d, how) {
   if (!db) return;
-  try { await db.collection("rules").add({ kind: str(d.kind), what: str(d.q).replace(/\?$/, ""), answer: how, at: Date.now() }); }
+  try { await db.collection("rules").add({ kind: str(d.kind), what: str(d.q).replace(/\?$/, ""), answer: how, scope: "undoable", at: Date.now() }); }
   catch (e) { toast("Rule not saved (" + ((e && e.code) || "error") + ")."); return; }
   await answer(d, how + " (rule)");
 }
@@ -320,7 +320,8 @@ function renderPane(d) {
     const box2 = el("div", "answered");
     box2.append(el("div", null, "You answered: " + str(a.choice) + (a.text ? " “" + str(a.text) + "”" : "")),
       el("div", "meta", (a.seen ? "Picked up by " + str(d.seat) : "Not picked up yet") + " · " + ago(a.at) + " ago"));
-    if (!a.seen) { const u = el("button", "rule", "Undo"); u.type = "button"; u.disabled = !db; u.addEventListener("click", () => undo(d)); box2.append(u); }
+    if (a.refused) box2.append(el("div", "meta", "Not delivered: the card changed (" + str(a.refused) + "). Answer it again if it still needs you."));
+    if (!a.seen || a.refused) { const u = el("button", "rule", "Undo"); u.type = "button"; u.disabled = !db; u.addEventListener("click", () => undo(d)); box2.append(u); }
     p.append(box2);
   } else {
     const y = el("p", "yes-does"); y.append(el("b", null, "Yes means: "), document.createTextNode(str(d.yes))); p.append(y);
@@ -338,10 +339,13 @@ function renderPane(d) {
       send.addEventListener("click", () => { const v = ta.value.trim(); if (v) answer(d, "Reply", v); else ta.focus(); });
       const row = el("div", "acts"); row.append(send); p.append(ta, row);
     }
-    const rl = el("button", "rule", "Don't ask me about this kind again"); rl.type = "button"; rl.disabled = off;
-    rl.addEventListener("click", () => { open.rule.has(d.id) ? open.rule.delete(d.id) : open.rule.add(d.id); render(); });
-    p.append(rl);
-    if (open.rule.has(d.id)) {
+    const ruleable = !["ship", "money"].includes(str(d.kind));
+    if (ruleable) {
+      const rl = el("button", "rule", "Don't ask me about this kind again"); rl.type = "button"; rl.disabled = off;
+      rl.addEventListener("click", () => { open.rule.has(d.id) ? open.rule.delete(d.id) : open.rule.add(d.id); render(); });
+      p.append(rl);
+    }
+    if (ruleable && open.rule.has(d.id)) {
       const pk = el("div", "pick"); pk.append(el("span", null, "From now on, for work that can be undone:"));
       ["Always yes", "Always no"].forEach(h => { const x = el("button", null, h); x.type = "button"; x.disabled = off; x.addEventListener("click", () => addRule(d, h)); pk.append(x); });
       p.append(pk);

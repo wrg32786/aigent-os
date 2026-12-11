@@ -2,10 +2,10 @@ import { expect, mock, test } from 'claude-code/testing'
 import type { On } from 'claude-code'
 
 const SLUG = '11111111-2222-4333-8444-555555555555'
-const OPTS = { options: { inboxSlug: SLUG, inboxName: 'Gamma' } }
+const OPTS = { options: { inboxSlug: SLUG } }
 const HOME = '/home/op'
 const OWNER = `${HOME}/.aigent/inbox-owner-gamma.json`
-const LEDGER = `${HOME}/.aigent/inbox-ledger-${SLUG}.jsonl`
+const LEDGER = `${HOME}/.aigent/inbox-ledger-${SLUG}-gamma.jsonl`
 const ROOT = '/work/gamma'
 const NOW = Date.parse('2026-12-11T09:00:00Z')
 const POSTED = NOW - 60_000
@@ -32,6 +32,9 @@ type World = {
   race?: { path: string; run: () => void }
   // Runs right after the next write to this path lands.
   after?: { path: string; run: () => void }
+  // Every write to the ledger loses its version.
+  ledgerFull?: boolean
+  interactive?: boolean
 }
 
 const decision = (extra: Record<string, unknown> = {}) => ({
@@ -43,8 +46,8 @@ const answer = (extra: Record<string, unknown> = {}): Doc => ({
   data: { rev: 1, q: 'Push the lock?', yes: 'Gamma pushes it.', seat: 'Gamma', choice: 'Yes', text: '', at: POSTED + 5, seen: false, ...extra },
 })
 
-function rig(on: On, $: { session: { start: (e: never) => Promise<unknown> }; turn: { complete: (e: typeof TURN) => Promise<unknown>; start: (e: never) => Promise<unknown> } }, w: World) {
-  const files = new Map(Object.entries(w.files ?? {}))
+function rig(on: On, $: { session: { start: (e: never) => Promise<unknown>; end: (e: never) => Promise<unknown> }; turn: { complete: (e: typeof TURN) => Promise<unknown>; start: (e: never) => Promise<unknown> } }, w: World) {
+  const files = new Map(Object.entries({ [`${ROOT}/.aigent/inbox.json`]: '{"name":"Gamma"}', ...(w.files ?? {}) }))
   const versions = new Map<string, number>()
   let seq = 10
   const versionOf = (path: string) => (files.has(path) ? versions.get(path) ?? 1 : 0)
@@ -58,11 +61,18 @@ function rig(on: On, $: { session: { start: (e: never) => Promise<unknown> }; tu
   on('session.start', ($, e) => ({ cwd: e.cwd }))
   on('turn.start', ($, e) => ({ turnId: e.turnId }))
   on('turn.complete', () => ({ text: '' }))
+  on('session.end', ($, e) => ({ sessionId: e.sessionId }))
   on('ui.log', () => ({ value: undefined }))
   on('fs.stat', ($, e) => {
     const path = norm(e.path)
     const text = files.get(path)
     return text === undefined ? { deny: 'ENOENT' } : { value: { kind: 'file' as const, size: text.length, mtimeMs: 1, isLink: false, version: versionOf(path) } }
+  })
+  on('fs.remove', ($, e) => {
+    const path = norm(e.path)
+    if (e.ifVersion !== undefined && e.ifVersion !== versionOf(path)) return { value: { isDeleted: false, version: versionOf(path) } }
+    files.delete(path)
+    return { value: { isDeleted: true, version: 0 } }
   })
   on('fs.read', ($, e) => {
     const text = files.get(norm(e.path))
@@ -76,6 +86,7 @@ function rig(on: On, $: { session: { start: (e: never) => Promise<unknown> }; tu
       run()
     }
     const now = versionOf(path)
+    if (w.ledgerFull && path === LEDGER) return { value: { isSet: false, version: now } }
     if (e.ifVersion !== undefined && e.ifVersion !== now) return { value: { isSet: false, version: now } }
     files.set(path, e.text)
     versions.set(path, ++seq)
@@ -102,7 +113,7 @@ function rig(on: On, $: { session: { start: (e: never) => Promise<unknown> }; tu
   })
   on('mcp.call', ($, e) => {
     const inbox = w.inbox
-    calls.push(e.tool)
+    calls.push(e.args.collection ? `${e.tool}:${e.args.collection}` : e.tool)
     expect(e.server).toBe('claude-artifacts')
     if (e.tool === 'db_list') {
       if (e.args.collection === 'answers') {
@@ -133,14 +144,19 @@ function rig(on: On, $: { session: { start: (e: never) => Promise<unknown> }; tu
   })
   const ledger = () => (files.get(LEDGER) ?? '').split('\n').filter(Boolean).map(line => JSON.parse(line) as { id: string; status: string })
   const start = async () => {
-    await $.session.start({ cwd: ROOT, surface: null, isInteractive: false } as never)
+    await $.session.start({ cwd: ROOT, surface: null, isInteractive: w.interactive ?? true } as never)
     await clock.settle()
   }
   const turn = async () => {
     await $.turn.complete(TURN)
     await clock.settle()
   }
-  return { files, submits, calls, box, clock, ledger, start, turn, otherWrite }
+  const clear = async () => {
+    await $.session.end({ reason: 'clear', sessionId: w.session ?? 's1' } as never)
+    w.session = `${w.session ?? 's1'}-next`
+    await clock.settle()
+  }
+  return { files, submits, calls, box, clock, ledger, start, turn, clear, otherWrite }
 }
 
 test('an answer to this agent goes once, as input, with the ack line, picked up and logged', OPTS, async ($, on) => {
@@ -156,14 +172,16 @@ test('an answer to this agent goes once, as input, with the ack line, picked up 
     'When you have acted on it, set ackAt (the time in ms) on answers/lock with db_write.',
   ].join('\n')])
   expect(inbox.answers.lock!.data).toEqual(expect.objectContaining({ seen: true, pickedUpBy: 'gamma' }))
-  expect(r.ledger().at(-1)).toEqual(expect.objectContaining({ id: `inbox:lock:1:${POSTED + 5}`, status: 'submitted' }))
+  expect(r.ledger().map(l => l.status)).toEqual(['submitting', 'submitted'])
+  expect(r.ledger().at(-1)).toEqual(expect.objectContaining({ id: `inbox:lock:1:${POSTED + 5}` }))
   expect(JSON.parse(r.files.get(OWNER)!)).toEqual(expect.objectContaining({ session: 's1' }))
+  expect(r.calls.some(c => c === 'db_list:decisions')).toBe(false)
   await r.turn()
   await r.turn()
   expect(r.submits).toHaveLength(1)
 })
 
-test('off where fleet-delivery serves the seat, and off without inboxName', OPTS, async ($, on) => {
+test('off where fleet-delivery serves the seat', OPTS, async ($, on) => {
   const inbox: Inbox = { answers: { lock: answer() }, decisions: { lock: decision() } }
   const r = rig(on, $, { inbox, files: { [`${ROOT}/.aigent/delivery-owner.json`]: '{"owner":{"gamma":"mod"}}' } })
   await r.start()
@@ -173,8 +191,8 @@ test('off where fleet-delivery serves the seat, and off without inboxName', OPTS
   expect(r.files.has(OWNER)).toBe(false)
 })
 
-test('without inboxName nothing is read', { options: { inboxSlug: SLUG } }, async ($, on) => {
-  const r = rig(on, $, { inbox: { answers: { lock: answer() }, decisions: { lock: decision() } } })
+test('a project that names no agent in .aigent/inbox.json reads nothing', OPTS, async ($, on) => {
+  const r = rig(on, $, { inbox: { answers: { lock: answer() }, decisions: { lock: decision() } }, files: { [`${ROOT}/.aigent/inbox.json`]: '{}' } })
   await r.start()
   await r.turn()
   expect(r.calls).toEqual([])
@@ -199,9 +217,9 @@ test('an answer that no longer names its decision is logged final, and the next 
   }
   const r = rig(on, $, { inbox })
   await r.start()
-  expect(r.ledger().map(l => l.status)).toEqual(['error:inbox-rev', 'submitted'])
+  expect(r.ledger().map(l => l.status)).toEqual(['error:inbox-rev', 'submitting', 'submitted'])
   expect(r.submits).toHaveLength(1)
-  expect(inbox.answers.old!.data.seen).toBe(false)
+  expect(inbox.answers.old!.data).toEqual(expect.objectContaining({ seen: false, refused: 'rev' }))
 })
 
 test('the decision is read fresh before delivery: a question changed after listing is refused', OPTS, async ($, on) => {
@@ -303,5 +321,116 @@ test('two writers of the ledger: a lost version reads again, and both lines stay
   const r = rig(on, $, w)
   w.race = { path: LEDGER, run: () => r.otherWrite(LEDGER, '{"id":"x","status":"submitted","at":1}\n{"id":"y","status":"submitted","at":2}\n') }
   await r.start()
-  expect(r.ledger().map(l => l.id)).toEqual(['x', 'y', `inbox:lock:1:${POSTED + 5}`])
+  expect(r.ledger().map(l => `${l.id} ${l.status}`)).toEqual(['x submitted', 'y submitted', `inbox:lock:1:${POSTED + 5} submitting`, `inbox:lock:1:${POSTED + 5} submitted`])
+})
+
+test('a clear carries on: no session start comes, yet delivery continues and the new session takes the owner file', OPTS, async ($, on) => {
+  const inbox: Inbox = { answers: {}, decisions: { lock: decision() } }
+  const w: World = { inbox }
+  const r = rig(on, $, w)
+  await r.start()
+  await r.clear()
+  inbox.answers.lock = answer()
+  await r.clock.advance(30_000)
+  await r.clock.settle()
+  expect(r.submits).toHaveLength(1)
+  expect(JSON.parse(r.files.get(OWNER)!).session).toBe('s1-next')
+})
+
+test('after a clear, an answer given but not acknowledged is offered once more', OPTS, async ($, on) => {
+  const inbox: Inbox = { answers: { lock: answer() }, decisions: { lock: decision() } }
+  const r = rig(on, $, { inbox })
+  await r.start()
+  expect(r.submits).toHaveLength(1)
+  await r.clear()
+  await r.turn()
+  expect(r.submits).toHaveLength(2)
+  expect(r.submits[1]!.split('\n')[0]).toBe('(Again, after a restart or a clear: act on it only if you have not already.)')
+  await r.turn()
+  expect(r.submits).toHaveLength(2)
+})
+
+test('no submit unless submitting is in the ledger first', OPTS, async ($, on) => {
+  const inbox: Inbox = { answers: { lock: answer() }, decisions: { lock: decision() } }
+  const r = rig(on, $, { inbox, ledgerFull: true })
+  await r.start()
+  await r.turn()
+  expect(r.submits).toEqual([])
+})
+
+test('a submit whose outcome was not recorded is not sent again on the next tick', OPTS, async ($, on) => {
+  const id = `inbox:lock:1:${POSTED + 5}`
+  const inbox: Inbox = { answers: { lock: answer({ seen: true, pickedUpBy: 'gamma' }) }, decisions: { lock: decision() } }
+  const r = rig(on, $, { inbox, files: { [LEDGER]: JSON.stringify({ id, status: 'submitting', at: NOW - 1_000 }) + '\n' } })
+  await r.start()
+  // The session start offers it once, marked as a second offer; ticks never resend it.
+  await r.turn()
+  await r.turn()
+  expect(r.submits).toHaveLength(1)
+  expect(r.submits[0]!.split('\n')[0]).toBe('(Again, after a restart or a clear: act on it only if you have not already.)')
+})
+
+test('a ledger with a torn line holds delivery', OPTS, async ($, on) => {
+  const inbox: Inbox = { answers: { lock: answer() }, decisions: { lock: decision() } }
+  const r = rig(on, $, { inbox, files: { [LEDGER]: '{"id":"x","status":"submitted","at":1}\n{"id":"y","sta' } })
+  await r.start()
+  await r.turn()
+  expect(r.submits).toEqual([])
+})
+
+test('an answer already acknowledged is never delivered', OPTS, async ($, on) => {
+  const inbox: Inbox = { answers: { lock: answer({ ackAt: NOW - 5 }) }, decisions: { lock: decision() } }
+  const r = rig(on, $, { inbox })
+  await r.start()
+  await r.turn()
+  expect(r.submits).toEqual([])
+})
+
+test('a session that is not interactive stays off', OPTS, async ($, on) => {
+  const inbox: Inbox = { answers: { lock: answer() }, decisions: { lock: decision() } }
+  const r = rig(on, $, { inbox, interactive: false })
+  await r.start()
+  await r.turn()
+  expect(r.calls).toEqual([])
+  expect(r.submits).toEqual([])
+})
+
+test('a sub-agent turn does not hold delivery or trigger it', OPTS, async ($, on) => {
+  const inbox: Inbox = { answers: {}, decisions: { lock: decision() } }
+  const r = rig(on, $, { inbox })
+  await r.start()
+  await $.turn.start({ text: 'sub', turnId: 'sub-1', agentId: 'agent-1' } as never)
+  inbox.answers.lock = answer()
+  await r.clock.advance(30_000)
+  await r.clock.settle()
+  expect(r.submits).toHaveLength(1)
+})
+
+test('a second offer held by a draft is made once the box is empty', OPTS, async ($, on) => {
+  const id = `inbox:lock:1:${POSTED + 5}`
+  const inbox: Inbox = { answers: { lock: answer({ seen: true, pickedUpBy: 'gamma' }) }, decisions: { lock: decision() } }
+  const r = rig(on, $, { inbox, draft: 'typing', files: { [LEDGER]: JSON.stringify({ id, status: 'submitted', at: NOW - 1_000 }) + '\n' } })
+  await r.start()
+  expect(r.submits).toEqual([])
+  r.box.text = ''
+  await r.turn()
+  expect(r.submits).toHaveLength(1)
+  expect(r.submits[0]!.split('\n')[0]).toBe('(Again, after a restart or a clear: act on it only if you have not already.)')
+})
+
+test('an owner file that does not parse is taken over', OPTS, async ($, on) => {
+  const inbox: Inbox = { answers: { lock: answer() }, decisions: { lock: decision() } }
+  const r = rig(on, $, { inbox, files: { [OWNER]: '{"session":"s2","at":' } })
+  await r.start()
+  expect(JSON.parse(r.files.get(OWNER)!).session).toBe('s1')
+  expect(r.submits).toHaveLength(1)
+})
+
+test('a submit left unrecorded more than a day ago is final: never resent, never offered again', OPTS, async ($, on) => {
+  const id = `inbox:lock:1:${POSTED + 5}`
+  const inbox: Inbox = { answers: { lock: answer({ seen: true, pickedUpBy: 'gamma' }) }, decisions: { lock: decision() } }
+  const r = rig(on, $, { inbox, files: { [LEDGER]: JSON.stringify({ id, status: 'submitting', at: NOW - 2 * 24 * 60 * 60_000 }) + '\n' } })
+  await r.start()
+  await r.turn()
+  expect(r.submits).toEqual([])
 })
