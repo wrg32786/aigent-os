@@ -723,3 +723,24 @@ round18Test('admission lock: with no refresh cycle active the ledger is as befor
   assert.equal(h.files.has(LOCK), false)
   assert.deepEqual(ops, ['write lock 0', 'remove lock', 'write lock 0', 'remove lock'])
 })
+
+round18Test('admission lock: a refresh owner arming between the pointer fence hold read and next(e) never has the pointer pass after its clear_intent', async () => {
+  const h = await round18()
+  const fs = { write: h.engine.fs.write, remove: h.engine.fs.remove }
+  const events: string[] = []
+  const read = h.engine.fs.read
+  h.engine.fs.read = (async (p: string) => {
+    const text = await read(p)
+    // Right after the fence's hold read, before its next(e).
+    if (p === CYCLE && await armClear(fs, h.files)) events.push('armed')
+    return text
+  }) as typeof read
+  const next = (async () => { events.push('passed'); return {} }) as unknown as typeof h.next
+  const result = await h.submit(h.engine, asPeerPrompt(A_POINTER), next)
+  await settled(h)
+  assert.deepEqual(events, ['passed'])
+  assert.equal('drop' in result, false)
+  // Released once next(e) settled: the owner can arm now.
+  assert.equal(h.files.has(LOCK), false)
+  assert.equal(await armClear(fs, h.files), true)
+})
