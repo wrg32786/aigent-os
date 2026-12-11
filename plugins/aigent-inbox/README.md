@@ -73,13 +73,15 @@ Setup: [`inbox/AIGENT-INBOX-SETUP.md`](../../inbox/AIGENT-INBOX-SETUP.md). The a
   1. reads the live page version;
   2. publishes the page from this plugin's own `inbox/aigent-inbox.html`;
   3. asks the person to reload the inbox, unlock under **Your key**, and paste the fingerprint it shows;
-  4. checks that `keys/<fp>` holds a public key that gives that fingerprint, written after the pin started (one minute of clock slack), and, for a kept fingerprint, the same public key as before;
+  4. checks that `keys/<fp>` holds a public key that gives that fingerprint and, for a kept fingerprint, the same public key as before. It also checks that the key was written after the pin started (one minute of clock slack). That last check is a usability check, not protection: any agent can write the time;
   5. reads the live version again;
   6. writes `~/.aigent/inbox-pin.json` (`{[slug]: {version, pub, fp, burned}}`, one pin per inbox, read by every seat) and `meta/pin`.
 
   It retires (`burned`) every fingerprint typed into a pin that then fails, since a page that changed during the pin may have seen that passphrase. When anything was published since the last pin, it also retires every earlier fingerprint. A retired fingerprint is refused for good, so the old key is kept only when nothing was published since the pin.
 
   A pin file that cannot be read is never overwritten: it holds every inbox's pin.
+
+  Every way out after the question (a cancel, a pasted line that is not a fingerprint, any refusal) reads the live version again. If the page was replaced while the person was asked, the passphrase may have been seen whatever they typed. The pin file then keeps `taintedAt`, and the next `/inbox-pin` completes only after the person confirms a passphrase they have never typed before. A completed pin clears it.
 - **Delivery.** An answer counts as the operator's word only when all of these hold:
   - the card is a word card;
   - the answer names this card (`decision` equals its id), so a signed answer copied onto another card is not that card's answer;
@@ -90,6 +92,8 @@ Setup: [`inbox/AIGENT-INBOX-SETUP.md`](../../inbox/AIGENT-INBOX-SETUP.md). The a
   - a fixed node script, run from the home folder and reading `{pub, msg, sig}` on stdin, verifies the signature.
 
   A second offer (after a restart or a clear) is never signed: `ackAt`, `pickedUpAt` and `status` are writable by any agent on the account.
+
+  A signature is spent once per machine, just before its submit, in `~/.aigent/inbox-spent-<slug>.txt`. The same signature delivered again (a reset `seen`, a lost ledger, a crash in the middle of a submit) goes as "Not signed (signature already used)". Both listeners share the file.
 
   Anything else on a word card is delivered as "Not signed (why)", asking for the typed word.
 - **Shown at every start.** The pinned fingerprint is logged at each session start. A pin that differs from the one this machine last saw is filed to the inbox once, as "The inbox signing key changed to ...".
@@ -136,6 +140,7 @@ The parse, check and frame functions, with the `name` and `clean` helpers, are b
 
 - **Who can sign.** Anyone who knows the passphrase and opens the inbox signed in to the operator's account can sign a word card.
 - **Lookalike pages.** A page made to look like the inbox could ask for the passphrase. The page says the passphrase is only ever asked on the operator's own inbox; type it nowhere else.
+- **Spent signatures are per machine.** Two machines on one account each keep their own record, so one signed answer could be delivered as signed once on each.
 - **Who can repin.** An agent that can rewrite files on this machine can rewrite the pin file. The fingerprint shown at every start is how the operator notices.
 - **Unsigned cards.** Answers to cards without `word: true` are not signed, and stay input.
 - **The 1,000-answer window.** Answers are never deleted, so only the first five pages (1,000 answers in the order the store lists them) are read. Past that, new answers may go unread: archive old answers from the inbox before it reaches 1,000.

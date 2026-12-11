@@ -1611,6 +1611,38 @@ export async function inboxPinNotice($: $, server: string, slug: string, seat: s
   return `AIgent Inbox pinned key ${pin.fp} (page ${pin.version})`
 }
 
+// A signature is spent once per machine, just before its submit: a signed answer
+// is recorded in ~/.aigent/inbox-spent-<slug>.txt, and a second delivery of the
+// same signature (a reset seen, a lost ledger, a crash mid-submit) goes as
+// unsigned. false when it was spent already or cannot be recorded.
+export async function inboxSpend($: $, slug: string, sig: string): Promise<boolean> {
+  const home = await inboxHome($)
+  if (!home || !sig) return false
+  const path = `${home}/.aigent/inbox-spent-${slug}.txt`
+  for (let i = 0; i < 5; i++) {
+    let text = ''
+    let version = 0
+    try {
+      const seen = await $.fs.stat(path)
+      if (seen.kind === 'file') {
+        version = seen.version ?? -1
+        text = await $.fs.read(path)
+      }
+    } catch {}
+    if (version < 0 || text.split('\n').includes(sig)) return false
+    const body = text && !text.endsWith('\n') ? `${text}\n${sig}\n` : `${text}${sig}\n`
+    const wrote = await $.fs.write(path, body, { ifVersion: version }).catch(() => undefined)
+    if (wrote?.isSet) return true
+  }
+  return false
+}
+
+// The proof as delivered: a signed one is spent now, or goes as unsigned.
+export async function inboxSpendProof($: $, slug: string, proof: InboxProof, a: Record<string, unknown>): Promise<InboxProof> {
+  if (!proof.signed) return proof
+  return (await inboxSpend($, slug, String(a.sig ?? ''))) ? proof : { signed: false, why: 'signature already used' }
+}
+
 // The page's live version, from get_artifact, or null.
 export async function inboxLiveVersion($: $, server: string, slug: string): Promise<string | null> {
   let result: McpResult
@@ -1706,7 +1738,7 @@ async function loadAnswer($: $, id: string, rev: number, at: number, seat: strin
     const results = first && Array.isArray(first.results) ? first.results : []
     if (!(isRecord(results[0]) && typeof results[0].version === 'number')) return { error: 'deferred:inbox-pickup' }
   }
-  return { text: inboxText(id, d.data, a.data, proof) }
+  return { text: inboxText(id, d.data, a.data, await inboxSpendProof($, config.inboxSlug, proof, a.data)) }
 }
 
 // A proven non-delivery: deferred until the cap, then final.

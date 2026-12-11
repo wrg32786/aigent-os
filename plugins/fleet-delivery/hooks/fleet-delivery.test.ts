@@ -196,7 +196,8 @@ function seat(on: On, world: World = {}) {
     }
     if (e.ifVersion !== undefined) {
       const path = norm(e.path)
-      expect(path).toMatch(admissionFile)
+      // The admission lock, and the inbox's spent signatures and last-seen pin under the operator's home.
+      expect(admissionFile.test(path) || /\/\.aigent\/inbox-(?:spent|pin-seen)-[0-9a-f-]+\.(?:txt|json)$/.test(path)).toBe(true)
       const now = versionOf(path)
       if (e.ifVersion !== now) return { value: { isSet: false, version: now } }
       files.set(path, e.text)
@@ -4430,4 +4431,16 @@ test('inbox: a word card answered on a changed page is delivered as not signed, 
   const [sent] = submits(w.log)
   expect(sent!.split('\n')[4]).toBe("Not signed (inbox page changed since the pin): this card needs the operator's word. Ask for it typed in this chat before you act.")
   expect(w.verifies).toEqual([])
+})
+
+test('inbox: a signature already spent on this machine (a crash mid-submit, a replay) is delivered as unsigned', { options: { ...WITH_INBOX.options } }, async ($, on) => {
+  const PIN = '/home/op/.aigent/inbox-pin.json'
+  const SPENT = `/home/op/.aigent/inbox-spent-${SLUG}.txt`
+  const pin = { [SLUG]: { version: 'v1', pub: 'Q'.repeat(43), fp: 'AB12-CD34-AB12-CD34-AB12-CD34-AB12-CD34', pinnedAt: 1 } }
+  const at = Date.parse('2026-10-07T18:00:00Z')
+  const inbox: Inbox = { answers: { lock: answer({ kind: 'ship', word: true, sig: 'c2ln', fp: 'AB12-CD34-AB12-CD34-AB12-CD34-AB12-CD34', at }) }, decisions: { lock: decision({ word: true, waitingSince: at - 1 }) }, live: 'v1' }
+  const w = world(on, $, { files: { ...noRoomMail(), [PIN]: JSON.stringify(pin), [SPENT]: 'c2ln\n' }, inbox, env: { USERPROFILE: '/home/op' } })
+  await w.turn()
+  const [sent] = submits(w.log)
+  expect(sent!.split('\n')[4]).toBe("Not signed (signature already used): this card needs the operator's word. Ask for it typed in this chat before you act.")
 })

@@ -50,7 +50,8 @@ type World = {
   freshFiles?: string[]
   // What the signature check prints, and what the person types in the pin dialog.
   verify?: string
-  typed?: string
+  // What the person answers in the pin dialogs: one answer, or one per question in order.
+  typed?: string | string[]
   // Runs when the pin dialog opens.
   onAsk?: () => void
 }
@@ -133,7 +134,8 @@ function rig(on: On, $: { session: { start: (e: never) => Promise<unknown>; end:
   on('tool.call', { tool: 'AskUserQuestion' }, ($, e) => {
     w.onAsk?.()
     const q = (e as unknown as { questions: { question: string }[] }).questions[0]!.question
-    return { result: { questions: (e as unknown as { questions: never[] }).questions, answers: { [q]: w.typed ?? '' } } } as never
+    const said = Array.isArray(w.typed) ? (w.typed.shift() ?? '') : (w.typed ?? '')
+    return { result: { questions: (e as unknown as { questions: never[] }).questions, answers: { [q]: said } } } as never
   })
   on('prompt.read', () => ({ value: { text: box.text, cursor: box.text.length } }))
   on('prompt.submit', ($, e) => {
@@ -710,13 +712,11 @@ test('/inbox-pin keeps the old key only when nothing was published since the pin
 
 test('/inbox-pin retires a fingerprint whose pin failed, so the same passphrase cannot pin later', OPTS, async ($, on) => {
   const fp = await fingerprint(PUB)
-  const inbox: Inbox = { answers: {}, decisions: {}, live: 'v1', keys: { [fp]: { pub: PUB } } }
-  const w: World = { inbox, typed: fp }
-  const r = rig(on, $, w)
+  const inbox: Inbox = { answers: {}, decisions: {}, live: 'v1', keys: { [fp]: { pub: PUB, at: NOW - 10 * 60_000 } } }
+  const r = rig(on, $, { inbox, typed: fp })
   await r.start()
-  w.onAsk = () => { inbox.live = 'someone-else' }
-  expect(await pinRun($)).toBe(`inbox-pin: the inbox page changed while pinning; nothing is pinned. The fingerprint ${fp} is now retired: unlock with a new passphrase before the next /inbox-pin.`)
-  w.onAsk = undefined
+  expect(await pinRun($)).toMatch(new RegExp(`unlocked before this pin started.*The fingerprint ${fp} is now retired`))
+  inbox.keys = { [fp]: { pub: PUB } }
   expect(await pinRun($)).toMatch(/was retired/)
   const entry = JSON.parse(r.files.get(PIN)!)[SLUG]
   expect(entry.version).toBeUndefined()
@@ -761,4 +761,53 @@ test('a page version that cannot be read is its own reason, not a changed page',
   const r = rig(on, $, { inbox, files: { [PIN]: pinFile(fp) } })
   await r.start()
   expect(lastLine(r.submits[0]!)).toBe(unsigned('page version unreadable'))
+})
+
+for (const [path, reply] of [['cancel', ''], ['junk', 'NOT-A-FINGERPRINT']] as const) {
+  test(`/inbox-pin: a page replaced while the person is asked taints the pin, on the ${path} path too`, OPTS, async ($, on) => {
+    const fp = await fingerprint(PUB)
+    const inbox: Inbox = { answers: {}, decisions: {}, live: 'v1', keys: { [fp]: { pub: PUB } } }
+    const w: World = { inbox, typed: [reply] }
+    const r = rig(on, $, w)
+    await r.start()
+    // A capture page goes live while the dialog is open; the person cancels or pastes what it showed.
+    w.onAsk = () => { inbox.live = 'capture' }
+    expect(await pinRun($)).toMatch(/was replaced while you were asked/)
+    expect(JSON.parse(r.files.get(PIN)!)[SLUG].taintedAt).toBe(NOW)
+    w.onAsk = undefined
+    // The next pin refuses to complete without the person confirming a never-typed passphrase.
+    w.typed = ['Cancel']
+    expect(await pinRun($)).toMatch(/^inbox-pin: cancelled; choose a passphrase you have never typed before/)
+    expect(JSON.parse(r.files.get(PIN)!)[SLUG].version).toBeUndefined()
+    w.typed = ['Yes, a passphrase I have never typed', fp]
+    expect(await pinRun($)).toMatch(/^inbox-pin: pinned key /)
+    const entry = JSON.parse(r.files.get(PIN)!)[SLUG]
+    expect(entry.fp).toBe(fp)
+    expect(entry.taintedAt).toBeUndefined()
+  })
+}
+
+test('/inbox-pin keeps a fingerprint only with the same public key as the pin', OPTS, async ($, on) => {
+  const fp = await fingerprint(PUB)
+  // The pinned entry claims this fingerprint with another public key; nothing was published since.
+  const inbox: Inbox = { answers: {}, decisions: {}, live: 'v1', keys: { [fp]: { pub: PUB } } }
+  const r = rig(on, $, { inbox, typed: fp, files: { [PIN]: JSON.stringify({ [SLUG]: { version: 'v1', pub: 'R'.repeat(43), fp, pinnedAt: 1, burned: [] } }) } })
+  await r.start()
+  expect(await pinRun($)).toMatch(/has a different public key from the pinned one/)
+  expect(JSON.parse(r.files.get(PIN)!)[SLUG].burned).toContain(fp)
+})
+
+test('a signature is spent once: replayed with seen reset and the ledger gone, it goes as unsigned', OPTS, async ($, on) => {
+  const fp = await fingerprint(PUB)
+  const inbox: Inbox = { answers: { lock: signedAnswer(fp) }, decisions: { lock: word() }, live: 'v1' }
+  const r = rig(on, $, { inbox, files: { [PIN]: pinFile(fp) } })
+  await r.start()
+  expect(lastLine(r.submits[0]!)).toMatch(/^Signed with the operator's key /)
+  expect(r.files.get(`${HOME}/.aigent/inbox-spent-${SLUG}.txt`)).toBe('c2lnbmF0dXJl\n')
+  // An agent resets the answer and moves the ledger aside.
+  inbox.answers.lock = { version: 9, data: { ...inbox.answers.lock!.data, seen: false, pickedUpBy: undefined, pickedUpAt: undefined } }
+  r.files.delete(LEDGER)
+  await r.turn()
+  expect(r.submits).toHaveLength(2)
+  expect(lastLine(r.submits[1]!)).toBe(unsigned('signature already used'))
 })
