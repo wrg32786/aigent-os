@@ -17,6 +17,7 @@ This file only routes. Read the file named for the task in front of you, not the
 - When the operator wraps up ("done", "heading out", "goodnight"), offer once to bank the thread with `/context-capsule`.
 - Use the newest source. For anything that changes (products, docs, APIs, prices, versions), check today's date, look for the newest sources as of that date, check each source's date before you cite it, and drop any that a newer source has overtaken.
 - When a task matches an installed skill's description, use that skill.
+- **Everything that waits on the operator goes in the AIgent Inbox**, not only in chat, email or a message to another agent: decisions only they can make, urgent items, and every page or file you make for them (`skills/aigent-inbox/SKILL.md`). If no inbox is set up yet, offer once to set it up.
 - Route each sub-agent to the cheapest model that can do the task (table in `system/kernel-reference.md`, Model Routing).
 
 ## Security
