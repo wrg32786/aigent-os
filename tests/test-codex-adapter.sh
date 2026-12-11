@@ -119,4 +119,28 @@ set -e
 [[ "$STATUS" -eq 9 ]] || fail "codex exit passthrough: expected 9, got $STATUS"
 ok "Codex's own non-zero exit code passes through unchanged"
 
+# A caller whose stdin never closes (a hook, a background job) must not hang codex exec,
+# which reads a piped stdin to its end. This fake codex reads stdin first, as codex does.
+cat > "$FAKEBIN/stdin-codex" <<'FAKE'
+#!/usr/bin/env bash
+cat >/dev/null
+echo "stdin-codex reached end of input"
+FAKE
+chmod +x "$FAKEBIN/stdin-codex"
+STDINREPO="$WORK/stdin-repo"
+mkdir -p "$STDINREPO"
+git -C "$STDINREPO" init -q
+set +e
+# A FIFO this shell opens read-write itself: it never reaches EOF and needs no child process.
+# Fixed fd 7, not {fd}, so the case also parses on bash 3.2.
+mkfifo "$WORK/stdin.fifo"
+exec 7<>"$WORK/stdin.fifo"
+timeout 10 env AIGENT_CODEX_BIN="$FAKEBIN/stdin-codex" bash "$ADAPTER" "read nothing" --dir "$STDINREPO" <&7 >/dev/null 2>&1
+STATUS=$?
+exec 7>&-
+set -e
+[[ "$STATUS" -ne 124 ]] || fail "stdin: codex exec waited on a stdin that never closes"
+[[ "$STATUS" -eq 0 ]] || fail "stdin: expected exit 0, got $STATUS"
+ok "codex exec gets an empty stdin, so an open caller stdin cannot hang it"
+
 printf 'codex-adapter regression tests passed\n'
