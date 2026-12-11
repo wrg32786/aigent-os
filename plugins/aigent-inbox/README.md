@@ -93,7 +93,7 @@ Setup: [`inbox/AIGENT-INBOX-SETUP.md`](../../inbox/AIGENT-INBOX-SETUP.md). The a
 
   A second offer (after a restart or a clear) is never signed: `ackAt`, `pickedUpAt` and `status` are writable by any agent on the account.
 
-  A signature is spent once per machine, just before its submit, in `~/.aigent/inbox-spent-<slug>.txt`. The same signature delivered again (a reset `seen`, a lost ledger, a crash in the middle of a submit) goes as "Not signed (signature already used)". Both listeners share the file.
+  A signature must be in its one canonical spelling (64 bytes as 86 base64url characters) or it is refused before the check. It is spent once per machine, just before its submit, by its bytes, in `~/.aigent/inbox-spent-<slug>.txt`, which is never written over when it cannot be read. The same signature delivered again (a reset `seen`, a lost ledger, a crash in the middle of a submit) goes as "Not signed (signature already used)". Both listeners share the file, and fleet-delivery spends only on the load that delivers.
 
   Anything else on a word card is delivered as "Not signed (why)", asking for the typed word.
 - **Shown at every start.** The pinned fingerprint is logged at each session start. A pin that differs from the one this machine last saw is filed to the inbox once, as "The inbox signing key changed to ...".

@@ -111,6 +111,20 @@ export const INBOX_VERIFY =
   "ok=c.verify(null,Buffer.from(msg,'utf8'),k,Buffer.from(sig,'base64url'))}catch{}process.stdout.write(ok?'ok':'bad')})"
 
 export type InboxPin = { version: string; pub: string; fp: string; pinnedAt?: number }
+
+// An Ed25519 signature's 64 bytes, from its one canonical spelling (86 base64url
+// characters, no padding), or null: other spellings of the same bytes are refused,
+// so a re-spelled signature cannot be spent twice.
+export function inboxSigBytes(sig: unknown): Uint8Array | null {
+  if (typeof sig !== 'string' || !/^[A-Za-z0-9_-]{86}$/.test(sig)) return null
+  try {
+    const bytes = Uint8Array.from(atob(sig.replace(/-/g, '+').replace(/_/g, '/') + '=='), c => c.charCodeAt(0))
+    const again = btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+    return bytes.length === 64 && again === sig ? bytes : null
+  } catch {
+    return null
+  }
+}
 // A fingerprint: the first 16 bytes (128 bits) of SHA-256 over the raw public key, in eight groups of four.
 export const INBOX_FP = /^[0-9A-F]{4}(?:-[0-9A-F]{4}){7}$/
 const INBOX_SIGNED_MAX_AGE_MS = 7 * 24 * 60 * 60_000
@@ -187,20 +201,26 @@ export async function inboxPinNotice($: $, server: string, slug: string, seat: s
 // unsigned. false when it was spent already or cannot be recorded.
 export async function inboxSpend($: $, slug: string, sig: string): Promise<boolean> {
   const home = await inboxHome($)
-  if (!home || !sig) return false
+  const bytes = inboxSigBytes(sig)
+  if (!home || !bytes) return false
+  const spent = Array.from(bytes, x => x.toString(16).padStart(2, '0')).join('')
   const path = `${home}/.aigent/inbox-spent-${slug}.txt`
   for (let i = 0; i < 5; i++) {
     let text = ''
     let version = 0
+    // N-4: a file that exists but cannot be read is never written over.
     try {
       const seen = await $.fs.stat(path)
-      if (seen.kind === 'file') {
-        version = seen.version ?? -1
-        text = await $.fs.read(path)
-      }
-    } catch {}
-    if (version < 0 || text.split('\n').includes(sig)) return false
-    const body = text && !text.endsWith('\n') ? `${text}\n${sig}\n` : `${text}${sig}\n`
+      if (seen.kind !== 'file') return false
+      version = seen.version ?? -1
+      text = await $.fs.read(path)
+    } catch (err) {
+      if (!/ENOENT/.test(String((err as Error)?.message ?? err))) return false
+      version = 0
+      text = ''
+    }
+    if (version < 0 || text.split('\n').includes(spent)) return false
+    const body = text && !text.endsWith('\n') ? `${text}\n${spent}\n` : `${text}${spent}\n`
     const wrote = await $.fs.write(path, body, { ifVersion: version }).catch(() => undefined)
     if (wrote?.isSet) return true
   }
@@ -231,6 +251,7 @@ export async function inboxLiveVersion($: $, server: string, slug: string): Prom
 export async function inboxProof($: $, server: string, slug: string, id: string, a: Record<string, unknown>, d: Record<string, unknown>): Promise<InboxProof> {
   if (d.word !== true) return { signed: false, why: 'not a word card' }
   if (typeof a.sig !== 'string' || typeof a.fp !== 'string') return { signed: false, why: 'unsigned' }
+  if (!inboxSigBytes(a.sig)) return { signed: false, why: 'malformed signature' }
   // The signature names its card: a signed answer copied onto another card is not that card's answer.
   if (a.decision !== id) return { signed: false, why: 'answer for another card' }
   if (name(a.seat) !== name(d.seat) || a.kind !== d.kind || a.word !== true) return { signed: false, why: 'card changed' }
@@ -799,6 +820,7 @@ export async function pinInbox($: $): Promise<string> {
   const startedAt = await $.clock.now()
   const published = await publishPage($, live)
   if (!published) return 'inbox-pin: could not publish the inbox page from the plugin'
+  const pinned: string = published
   let typed = ''
   try {
     typed = (await $.ui.ask(
@@ -809,23 +831,39 @@ export async function pinInbox($: $): Promise<string> {
   const valid = INBOX_FP.test(typed)
   // Every way out from here: a replaced page taints the pin; a typed fingerprint is retired.
   const fail = async (text: string) => {
-    const replaced = (await inboxLiveVersion($, config.server, config.slug)) !== published
+    // Fail closed: a re-read that fails or throws counts as a replaced page.
+    let replaced = true
+    try {
+      replaced = (await inboxLiveVersion($, config.server, config.slug)) !== published
+    } catch {}
     const retire = valid ? [typed] : []
+    let recorded = true
     if (replaced || retire.length || burned.length) {
-      await updatePin($, entry => ({
-        ...entry,
-        burned: [...new Set([...burnedOf(entry), ...burned, ...retire])],
-        ...(replaced ? { taintedAt: startedAt } : {}),
-      }))
+      try {
+        recorded = await updatePin($, entry => ({
+          ...entry,
+          burned: [...new Set([...burnedOf(entry), ...burned, ...retire])],
+          ...(replaced ? { taintedAt: startedAt } : {}),
+        }))
+      } catch {
+        recorded = false
+      }
     }
+    const unrecorded = recorded ? '' : ' WARNING: this could not be recorded in ~/.aigent/inbox-pin.json; do not pin or sign until you have checked that file.'
     if (replaced) {
-      return 'inbox-pin: the inbox page was replaced while you were asked, so the passphrase may have been seen; nothing is pinned. Choose a passphrase you have never typed before, then run /inbox-pin again.'
+      return `inbox-pin: the inbox page was replaced while you were asked (or could not be read), so the passphrase may have been seen; nothing is pinned. Choose a passphrase you have never typed before, then run /inbox-pin again.${unrecorded}`
     }
-    return retire.length ? `${text} The fingerprint ${typed} is now retired: unlock with a new passphrase before the next /inbox-pin.` : text
+    return (retire.length ? `${text} The fingerprint ${typed} is now retired: unlock with a new passphrase before the next /inbox-pin.` : text) + unrecorded
   }
+  try {
+    return await afterAsk()
+  } catch {
+    return fail('inbox-pin: something failed while pinning; nothing is pinned.')
+  }
+  async function afterAsk(): Promise<string> {
   if (!valid) return fail(typed ? 'inbox-pin: no fingerprint given; nothing is pinned.' : 'inbox-pin: no answer; nothing is pinned.')
   if (burned.includes(typed)) {
-    return fail(`inbox-pin: ${typed} was retired (the inbox page was published since that key was pinned, or a pin with it failed); nothing is pinned.`)
+    return fail(`inbox-pin: ${typed} was retired (the inbox page was pinned since that key was pinned, or a pin with it failed); nothing is pinned.`)
   }
   const keyDoc = inboxGet(await call($, 'db_get', { path: `keys/${typed}` }))
   const pub = keyDoc?.exists && keyDoc.data && typeof keyDoc.data.pub === 'string' ? keyDoc.data.pub : ''
@@ -837,14 +875,15 @@ export async function pinInbox($: $): Promise<string> {
     return fail(`inbox-pin: key ${typed} was unlocked before this pin started, on a page this pin did not publish; nothing is pinned.`)
   }
   if (old && typed === old.fp && pub !== old.pub) return fail(`inbox-pin: key ${typed} has a different public key from the pinned one; nothing is pinned.`)
-  if ((await inboxLiveVersion($, config.server, config.slug)) !== published) return fail('inbox-pin: the inbox page changed while pinning; nothing is pinned.')
-  const pin: InboxPin = { version: published, pub, fp: typed, pinnedAt: await $.clock.now() }
+  if ((await inboxLiveVersion($, config.server, config.slug)) !== pinned) return fail('inbox-pin: the inbox page changed while pinning; nothing is pinned.')
+  const pin: InboxPin = { version: pinned, pub, fp: typed, pinnedAt: await $.clock.now() }
   // A completed pin clears the taint: the person confirmed a never-typed passphrase to get here.
   if (!(await updatePin($, entry => ({ ...pin, burned: [...new Set([...burnedOf(entry), ...burned])] })))) {
     return 'inbox-pin: the pin file changed meanwhile, or cannot be read; run /inbox-pin again'
   }
-  await call($, 'db_write', { ops: [{ op: 'set', path: 'meta/pin', data: { fp: typed, version: published, at: pin.pinnedAt } }] })
-  return `inbox-pin: pinned key ${typed} with page version ${published}. Signed answers to cards that need your word now count as your word.`
+  await call($, 'db_write', { ops: [{ op: 'set', path: 'meta/pin', data: { fp: typed, version: pinned, at: pin.pinnedAt } }] })
+  return `inbox-pin: pinned key ${typed} with page version ${pinned}. Signed answers to cards that need your word now count as your word.`
+  }
 }
 
 // The timers, started once and restarted lazily if a session end stopped them.

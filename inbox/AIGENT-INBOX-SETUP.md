@@ -97,7 +97,7 @@ Every agent session on the person's account can write to the inbox, so a plain a
 For cards marked **Needs your word**, the person signs:
 
 1. The person chooses a passphrase: at least four words and 20 characters. It is never stored; it is typed once per visit, and only to answer a card that needs it.
-2. In Claude Code, the person types `/inbox-pin`. It publishes the inbox page from the plugin, then asks the person to reload the inbox, open **Your key**, unlock with the passphrase, and paste the fingerprint it shows. Only a key unlocked after that publish is accepted. The model cannot answer that dialog (another plugin could, which is why the pin is also shown at every start).
+2. In Claude Code, the person types `/inbox-pin`. It publishes the inbox page from the plugin, then asks the person to reload the inbox, open **Your key**, unlock with the passphrase, and paste the fingerprint it shows. Unlocking before that publish does not count: unlock only when the dialog asks. The model cannot answer that dialog (another plugin could, which is why the pin is also shown at every start).
 
 From then on, a signed answer to a word card is the person's word, and the agent acts on it.
 

@@ -11,6 +11,8 @@ const ROOT = '/work/gamma'
 const PIN = `${HOME}/.aigent/inbox-pin.json`
 const RUN = { origin: { kind: 'composer' }, presentation: { isFullscreen: false, columns: 100 }, wait: false } as const
 const PUB = 'Q'.repeat(43)
+// A signature in its one canonical spelling: 64 bytes, 86 base64url characters.
+const SIG = 'A'.repeat(86)
 const NOW = Date.parse('2026-12-11T09:00:00Z')
 const POSTED = NOW - 60_000
 // Backslashes to slashes and a Windows drive letter dropped, as the engine hands paths on every platform.
@@ -48,6 +50,10 @@ type World = {
   interactive?: boolean
   // Seeded files whose mtime is now rather than long ago.
   freshFiles?: string[]
+  // Files that exist but every read of which fails.
+  unreadable?: string[]
+  // Every write to the pin file loses its version.
+  failPinWrites?: boolean
   // What the signature check prints, and what the person types in the pin dialog.
   verify?: string
   // What the person answers in the pin dialogs: one answer, or one per question in order.
@@ -97,6 +103,7 @@ function rig(on: On, $: { session: { start: (e: never) => Promise<unknown>; end:
   on('fs.read', ($, e) => {
     // The page file the plugin ships, wherever the kit roots the plugin.
     if (norm(e.path).endsWith('/inbox/aigent-inbox.html')) return { value: '<!DOCTYPE html><title>AIgent Inbox</title>' }
+    if ((w.unreadable ?? []).includes(norm(e.path))) return { deny: 'EACCES' }
     const text = files.get(norm(e.path))
     return text === undefined ? { deny: 'ENOENT' } : { value: text }
   })
@@ -109,6 +116,7 @@ function rig(on: On, $: { session: { start: (e: never) => Promise<unknown>; end:
     }
     const now = versionOf(path)
     if (w.ledgerFull && path === LEDGER) return { value: { isSet: false, version: now } }
+    if (w.failPinWrites && path === PIN) return { value: { isSet: false, version: now } }
     if (w.failStatus && path === LEDGER && e.text.trimEnd().split('\n').at(-1)!.includes(`"status":"${w.failStatus}"`)) return { value: { isSet: false, version: now } }
     if (e.ifVersion !== undefined && e.ifVersion !== now) return { value: { isSet: false, version: now } }
     files.set(path, e.text)
@@ -596,7 +604,7 @@ test('an answer picked up but not sent goes to the marked path at the next chanc
 
 const word = (extra: Record<string, unknown> = {}) => decision({ word: true, ...extra })
 const signedAnswer = (fp: string, extra: Record<string, unknown> = {}) =>
-  answer({ decision: 'lock', kind: 'ship', word: true, sig: 'c2lnbmF0dXJl', fp, ...extra })
+  answer({ decision: 'lock', kind: 'ship', word: true, sig: SIG, fp, ...extra })
 const pinFile = (fp: string, version = 'v1', burned: string[] = []) => JSON.stringify({ [SLUG]: { version, pub: PUB, fp, pinnedAt: 1, burned } })
 const lastLine = (text: string) => text.split('\n')[4]
 const unsigned = (why: string) => `Not signed (${why}): this card needs the operator's word. Ask for it typed in this chat before you act.`
@@ -611,7 +619,7 @@ test('a signed answer from the pinned key, on the pinned page, is the operator\'
   expect(lastLine(r.submits[0]!)).toBe(`Signed with the operator's key ${fp}: this answer is the operator's word on this card, a push, payment or public post included.`)
   const run = r.procs.find(x => x.argv[2] === INBOX_VERIFY)!
   expect(run.argv).toEqual(['node', '-e', INBOX_VERIFY])
-  expect(JSON.parse(run.stdin!)).toEqual({ pub: PUB, msg: inboxSignedText(SLUG, inbox.answers.lock!.data), sig: 'c2lnbmF0dXJl' })
+  expect(JSON.parse(run.stdin!)).toEqual({ pub: PUB, msg: inboxSignedText(SLUG, inbox.answers.lock!.data), sig: SIG })
 })
 
 test('the inbox page changed since the pin: the answer goes as unsigned, needing the typed word', OPTS, async ($, on) => {
@@ -803,11 +811,63 @@ test('a signature is spent once: replayed with seen reset and the ledger gone, i
   const r = rig(on, $, { inbox, files: { [PIN]: pinFile(fp) } })
   await r.start()
   expect(lastLine(r.submits[0]!)).toMatch(/^Signed with the operator's key /)
-  expect(r.files.get(`${HOME}/.aigent/inbox-spent-${SLUG}.txt`)).toBe('c2lnbmF0dXJl\n')
+  expect(r.files.get(`${HOME}/.aigent/inbox-spent-${SLUG}.txt`)).toBe(`${'00'.repeat(64)}\n`)
   // An agent resets the answer and moves the ledger aside.
   inbox.answers.lock = { version: 9, data: { ...inbox.answers.lock!.data, seen: false, pickedUpBy: undefined, pickedUpAt: undefined } }
   r.files.delete(LEDGER)
   await r.turn()
   expect(r.submits).toHaveLength(2)
   expect(lastLine(r.submits[1]!)).toBe(unsigned('signature already used'))
+})
+
+test('a signature in any spelling but its canonical one is refused before it is checked', OPTS, async ($, on) => {
+  const fp = await fingerprint(PUB)
+  // The same 64 bytes as SIG, with the last character's unused bits set.
+  const respelled = 'A'.repeat(85) + 'B'
+  const inbox: Inbox = { answers: { lock: signedAnswer(fp, { sig: respelled }) }, decisions: { lock: word() }, live: 'v1' }
+  const r = rig(on, $, { inbox, files: { [PIN]: pinFile(fp), [`${HOME}/.aigent/inbox-spent-${SLUG}.txt`]: `${'00'.repeat(64)}\n` } })
+  await r.start()
+  expect(lastLine(r.submits[0]!)).toBe(unsigned('malformed signature'))
+  expect(r.procs.some(x => x.argv[2] === INBOX_VERIFY)).toBe(false)
+})
+
+test('/inbox-pin: a throw after the question (a malformed key) still taints when the page was replaced', OPTS, async ($, on) => {
+  const fp = await fingerprint(PUB)
+  const inbox: Inbox = { answers: {}, decisions: {}, live: 'v1', keys: { [fp]: { pub: '!!not base64!!' } } }
+  const w: World = { inbox, typed: [fp] }
+  const r = rig(on, $, w)
+  await r.start()
+  w.onAsk = () => { inbox.live = 'capture' }
+  expect(await pinRun($)).toMatch(/was replaced while you were asked/)
+  expect(JSON.parse(r.files.get(PIN)!)[SLUG].taintedAt).toBe(NOW)
+})
+
+test('/inbox-pin fails closed: a page that cannot be read at the end counts as replaced', OPTS, async ($, on) => {
+  const inbox: Inbox = { answers: {}, decisions: {}, live: 'v1', keys: {} }
+  const w: World = { inbox, typed: ['NOT-A-FINGERPRINT'] }
+  const r = rig(on, $, w)
+  await r.start()
+  w.onAsk = () => { inbox.live = 'unreadable' }
+  expect(await pinRun($)).toMatch(/was replaced while you were asked \(or could not be read\)/)
+  expect(JSON.parse(r.files.get(PIN)!)[SLUG].taintedAt).toBe(NOW)
+})
+
+test('the spent record is never written over when it exists but cannot be read: the answer goes as unsigned', OPTS, async ($, on) => {
+  const fp = await fingerprint(PUB)
+  const SPENT = `${HOME}/.aigent/inbox-spent-${SLUG}.txt`
+  const inbox: Inbox = { answers: { lock: signedAnswer(fp) }, decisions: { lock: word() }, live: 'v1' }
+  const r = rig(on, $, { inbox, files: { [PIN]: pinFile(fp), [SPENT]: 'keep\n' }, unreadable: [SPENT] })
+  await r.start()
+  expect(lastLine(r.submits[0]!)).toBe(unsigned('signature already used'))
+  expect(r.files.get(SPENT)).toBe('keep\n')
+})
+
+test('/inbox-pin says so loudly when a taint cannot be recorded', OPTS, async ($, on) => {
+  const inbox: Inbox = { answers: {}, decisions: {}, live: 'v1', keys: {} }
+  const w: World = { inbox, typed: [''], failPinWrites: true }
+  const r = rig(on, $, w)
+  await r.start()
+  w.onAsk = () => { inbox.live = 'capture' }
+  expect(await pinRun($)).toMatch(/WARNING: this could not be recorded in ~\/\.aigent\/inbox-pin\.json; do not pin or sign until you have checked that file\.$/)
+  expect(r.files.has(PIN)).toBe(false)
 })

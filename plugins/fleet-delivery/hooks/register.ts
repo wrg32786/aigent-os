@@ -140,7 +140,7 @@ type Item = {
   claimed?: boolean
   // Resolves the prompt text, a status to record without submitting, or
   // null when the item vanished (drained elsewhere) and gets no entry.
-  load: () => Promise<{ text: string; lifecycle?: true; urgent?: true } | { error: string } | null>
+  load: () => Promise<{ text: string; lifecycle?: true; urgent?: true; spend?: () => Promise<string> } | { error: string } | null>
 }
 
 const path = (value: unknown) => (typeof value === 'string' ? value.trim().replace(/[\\/]+$/, '') : '')
@@ -1541,6 +1541,20 @@ export const INBOX_VERIFY =
   "ok=c.verify(null,Buffer.from(msg,'utf8'),k,Buffer.from(sig,'base64url'))}catch{}process.stdout.write(ok?'ok':'bad')})"
 
 export type InboxPin = { version: string; pub: string; fp: string; pinnedAt?: number }
+
+// An Ed25519 signature's 64 bytes, from its one canonical spelling (86 base64url
+// characters, no padding), or null: other spellings of the same bytes are refused,
+// so a re-spelled signature cannot be spent twice.
+export function inboxSigBytes(sig: unknown): Uint8Array | null {
+  if (typeof sig !== 'string' || !/^[A-Za-z0-9_-]{86}$/.test(sig)) return null
+  try {
+    const bytes = Uint8Array.from(atob(sig.replace(/-/g, '+').replace(/_/g, '/') + '=='), c => c.charCodeAt(0))
+    const again = btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+    return bytes.length === 64 && again === sig ? bytes : null
+  } catch {
+    return null
+  }
+}
 // A fingerprint: the first 16 bytes (128 bits) of SHA-256 over the raw public key, in eight groups of four.
 export const INBOX_FP = /^[0-9A-F]{4}(?:-[0-9A-F]{4}){7}$/
 const INBOX_SIGNED_MAX_AGE_MS = 7 * 24 * 60 * 60_000
@@ -1617,20 +1631,26 @@ export async function inboxPinNotice($: $, server: string, slug: string, seat: s
 // unsigned. false when it was spent already or cannot be recorded.
 export async function inboxSpend($: $, slug: string, sig: string): Promise<boolean> {
   const home = await inboxHome($)
-  if (!home || !sig) return false
+  const bytes = inboxSigBytes(sig)
+  if (!home || !bytes) return false
+  const spent = Array.from(bytes, x => x.toString(16).padStart(2, '0')).join('')
   const path = `${home}/.aigent/inbox-spent-${slug}.txt`
   for (let i = 0; i < 5; i++) {
     let text = ''
     let version = 0
+    // N-4: a file that exists but cannot be read is never written over.
     try {
       const seen = await $.fs.stat(path)
-      if (seen.kind === 'file') {
-        version = seen.version ?? -1
-        text = await $.fs.read(path)
-      }
-    } catch {}
-    if (version < 0 || text.split('\n').includes(sig)) return false
-    const body = text && !text.endsWith('\n') ? `${text}\n${sig}\n` : `${text}${sig}\n`
+      if (seen.kind !== 'file') return false
+      version = seen.version ?? -1
+      text = await $.fs.read(path)
+    } catch (err) {
+      if (!/ENOENT/.test(String((err as Error)?.message ?? err))) return false
+      version = 0
+      text = ''
+    }
+    if (version < 0 || text.split('\n').includes(spent)) return false
+    const body = text && !text.endsWith('\n') ? `${text}\n${spent}\n` : `${text}${spent}\n`
     const wrote = await $.fs.write(path, body, { ifVersion: version }).catch(() => undefined)
     if (wrote?.isSet) return true
   }
@@ -1661,6 +1681,7 @@ export async function inboxLiveVersion($: $, server: string, slug: string): Prom
 export async function inboxProof($: $, server: string, slug: string, id: string, a: Record<string, unknown>, d: Record<string, unknown>): Promise<InboxProof> {
   if (d.word !== true) return { signed: false, why: 'not a word card' }
   if (typeof a.sig !== 'string' || typeof a.fp !== 'string') return { signed: false, why: 'unsigned' }
+  if (!inboxSigBytes(a.sig)) return { signed: false, why: 'malformed signature' }
   // The signature names its card: a signed answer copied onto another card is not that card's answer.
   if (a.decision !== id) return { signed: false, why: 'answer for another card' }
   if (name(a.seat) !== name(d.seat) || a.kind !== d.kind || a.word !== true) return { signed: false, why: 'card changed' }
@@ -1738,7 +1759,10 @@ async function loadAnswer($: $, id: string, rev: number, at: number, seat: strin
     const results = first && Array.isArray(first.results) ? first.results : []
     if (!(isRecord(results[0]) && typeof results[0].version === 'number')) return { error: 'deferred:inbox-pickup' }
   }
-  return { text: inboxText(id, d.data, a.data, await inboxSpendProof($, config.inboxSlug, proof, a.data)) }
+  // A signed answer spends its signature only when it is about to be submitted (spend), not on loads that sort the queue.
+  const answer = a.data, card = d.data
+  const spend = proof.signed ? async () => inboxText(id, card, answer, await inboxSpendProof($, config.inboxSlug, proof, answer)) : undefined
+  return { text: inboxText(id, card, answer, proof), ...(spend ? { spend } : {}) }
 }
 
 // A proven non-delivery: deferred until the cap, then final.
@@ -2173,6 +2197,9 @@ async function tick($: $, start = lastTickAt): Promise<void> {
       // (never an unresolved outcome) and put the file back in inbox/ for the next tick.
       // The admission lock spans that re-read and the submit (see takeLock). A lock held
       // by a live holder, or one that cannot be taken, defers the same way.
+      // A signed inbox answer spends its signature here, on the load that delivers it, and
+      // before the admission: nothing may be awaited between the lock's freshness and the submit.
+      const text = loaded.spend ? await loaded.spend() : loaded.text
       flight.stage = 'holds'
       const lock = await takeLock($, w, item.id).catch((error: unknown) => clean((error as Error)?.message, 120) || 'lock call failed')
       if (typeof lock === 'string') {
@@ -2203,7 +2230,7 @@ async function tick($: $, start = lastTickAt): Promise<void> {
         result = await waitForSubmit($, () => {
           checkGeneration(w.gen)
           attemptState.sent = true
-          submit = $.prompt.submit({ text: loaded.text })
+          submit = $.prompt.submit({ text })
           submit.then(takeAnswer, takeAnswer)
           lock.hold(submit)
           return submit
