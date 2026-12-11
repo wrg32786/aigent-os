@@ -62,6 +62,15 @@ jobs:
           npx -y @anthropic-ai/claude-code@2.1.345 plugin validate plugins/fleet-delivery
           npx -y @anthropic-ai/claude-code@2.1.345 plugin test plugins/fleet-delivery
 
+      - name: aigent-inbox mod (typings, validate, plugin test, shared core)
+        shell: bash
+        run: |
+          set -euo pipefail
+          npx -y -p typescript@5.9.3 tsc -p plugins/aigent-inbox/tsconfig.json
+          npx -y @anthropic-ai/claude-code@2.1.345 plugin validate plugins/aigent-inbox
+          npx -y @anthropic-ai/claude-code@2.1.345 plugin test plugins/aigent-inbox
+          node --test plugins/aigent-inbox/tests/shared-core.test.mjs
+
       - name: Install daemon test dependencies
         shell: bash
         run: |

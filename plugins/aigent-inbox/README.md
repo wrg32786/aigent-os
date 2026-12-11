@@ -1,0 +1,110 @@
+# aigent-inbox
+
+The AIgent Inbox listener and page, for every session fleet-delivery does not serve. The AIgent Inbox is one private claude.ai page where agents post the decisions that wait on the operator, and the files they make for them.
+
+This plugin does two things:
+
+- it ships the page (`inbox/aigent-inbox.html`) that setup publishes;
+- it hands each of the operator's answers to the agent that asked, as that session's next prompt.
+
+Install it with:
+
+```
+/plugin install aigent-inbox --marketplace wrg32786/aigent-os
+```
+
+Setup: [`inbox/AIGENT-INBOX-SETUP.md`](../../inbox/AIGENT-INBOX-SETUP.md). The agent rules: [`skills/aigent-inbox/SKILL.md`](../../skills/aigent-inbox/SKILL.md).
+
+## Settings
+
+| Where | What |
+|---|---|
+| `inboxSlug` option, in `~/.claude/settings.json` | The inbox page's slug (a UUID), one per machine. Empty: off. |
+| `inboxServer` option | The MCP server name of the claude.ai artifacts connector. Default `claude-artifacts`. |
+| `<project>/.aigent/inbox.json` | `{"name": "..."}`: the name this project's agent posts its decisions under, matched without case. Each agent's project names its own agent. No file: off in that project. |
+
+## When it runs
+
+- **Off when** any of these holds:
+  - the session is not interactive;
+  - `<session root>/.aigent/delivery-owner.json` names any seat as the fleet-delivery mod's (fleet-delivery delivers there, and one submitter per seat is the rule).
+- **When it checks:**
+  - at session start;
+  - at the end of each main turn (sub-agent turns are ignored);
+  - on a 30 s timer that does nothing while a main turn is in flight.
+- **After a clear or a resume.** No session start comes, but the timers carry on, the owner file is handed back for the new session, and unacknowledged answers are offered again.
+- **After a reload** (`/reload-plugins`). No session start comes either: the name file is read again at the next turn's end.
+
+## What it delivers
+
+**Which answers.**
+
+- It reads up to five pages of `answers/`, oldest first.
+- **The answer is the authority; the ledger is a cache.** The plain path takes only answers no one has picked up (`seen` not true) and not acknowledged (`ackAt`). An answer this agent picked up and that has no `ackAt` never takes the plain path, whatever the ledger says.
+- An answer is this agent's when its decision, read by id, names this agent's `seat`. Decisions are never listed, so their number has no limit.
+
+**Checks before delivery.**
+
+- The decision is read fresh, and the checks match fleet-delivery 0.5.0's:
+  - the decision is open;
+  - it is at the answer's `rev`;
+  - it shows the question and Yes text the answer recorded;
+  - it was posted before the answer.
+- A decision that now names another seat is not this agent's: the cached seat is dropped and the answer is skipped, with nothing logged and nothing written to it.
+- A closed decision is logged final as `error:inbox-closed`, with nothing written to the answer.
+- Any other failure is logged final as `error:inbox-<reason>`, and the reason is written back to the answer as `refused` (at the version read), so the page says why.
+- Everything that can hold a submit (a turn in flight, a lost owner file, a draft in the box) is checked before the pickup. Then the answer is marked `seen`, `pickedUpBy`, `pickedUpAt` and `pickedUpSession` with a conditional write.
+
+**Submit.**
+
+- `submitting` goes into the ledger first. If that write fails, nothing is submitted.
+- Then one prompt, only between turns, only into an empty prompt box, and only while this session still holds the owner file.
+- The prompt is fleet-delivery's five framed lines plus one: "When you have acted on it, set ackAt (the time in ms) on answers/<id> with db_write."
+- `submitting` is final, so a submit whose outcome was not recorded is never resent on a tick.
+
+**Input, not approval.** Every session on the operator's account can write an answer: the page's owner-only rule proves the account, not the hand. So a Yes covers work that can be undone. A push, payment or public post still needs the operator's typed word.
+
+**Again after a start or a clear.**
+
+- An answer this agent picked up and that has no `ackAt` goes only through this marked path, read from the answer itself, never from the ledger.
+- It is offered once more after a session start or a clear, while its pickup is under a day old.
+- The offer starts "(Again, after a restart or a clear: act on it only if you have not already.)".
+- The marked path writes its own guard, `reoffering`, before the submit, and `reoffered` after it. A lost result line still leaves the guard, so the offer is never repeated.
+- An offer held by a draft or a lost owner file waits for the next chance. So does a plain submit that did not go out after its pickup: it moves to this marked path at the next chance.
+- Past a day it is final: logged `expired`, with `refused: "expired"` on the answer, so the page shows it was not confirmed.
+- A ledger lost or moved aside therefore never lets an answer out unmarked.
+
+## One session per name
+
+`~/.aigent/inbox-owner-<name>.json` holds `{session, at}`.
+
+- **Taking it.** A session takes it in one of three ways, each at the version it read:
+  - by creating it (`ifVersion` 0);
+  - by taking over a file whose `at` is older than 90 s;
+  - by taking over a file that does not parse, once its mtime is older than 90 s.
+
+  Either way it reads the file back, and only a body naming its own session counts.
+- **Keeping it.** The owner renews it every 20 s on its own timer, during turns too.
+- **Before each submit.** Ownership is checked again.
+- **Handing it back.** It is released at each session end.
+
+## The ledger
+
+`~/.aigent/inbox-ledger-<slug>-<name>.jsonl` holds one line per change, newest line per id.
+
+- One file per agent name, so one name never touches another's entries.
+- Every append is a conditional write over the version read. A lost race reads again, up to five times.
+- A torn last line (a write cut short) is cut off with a conditional write at the version read, and delivery goes on.
+- Any other damage (a bad line before the last, or a read shorter than the file) holds delivery for that name. It also files one card to the inbox that only reports it. Renaming the file restarts delivery safely, by the rule above. Only a missing file counts as an empty ledger.
+- The item id is `inbox:<decision>:<rev>:<answer time>`, so a reset `seen` replays nothing.
+
+## Shared code
+
+The parse, check and frame functions, with the `name` and `clean` helpers, are byte-equal with fleet-delivery's, between the `shared AIgent Inbox core` markers. `tests/shared-core.test.mjs` fails when they differ.
+
+## Limits
+
+- **Signed answers** are not in this version. Until they are, the page cannot prove an answer came from the person.
+- **The 1,000-answer window.** Answers are never deleted, so only the first five pages (1,000 answers in the order the store lists them) are read. Past that, new answers may go unread: archive old answers from the inbox before it reaches 1,000.
+- **One name on two machines.** Two config folders or two machines with the same name both deliver, because the owner file is per machine. `pickedUpSession` on the answer shows which session took it. Give each machine's agent its own name.
+- **Restored page versions.** If claude.ai ever adds a restore that keeps old version ids, a page pin (planned with signed answers) must detect any other version live since pinning, or it needs another root of trust.
