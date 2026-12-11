@@ -69,7 +69,8 @@ Setup: [`inbox/AIGENT-INBOX-SETUP.md`](../../inbox/AIGENT-INBOX-SETUP.md). The a
 - An answer this agent picked up and that has no `ackAt` goes only through this marked path, read from the answer itself, never from the ledger.
 - It is offered once more after a session start or a clear, while its pickup is under a day old.
 - The offer starts "(Again, after a restart or a clear: act on it only if you have not already.)".
-- An offer held by a draft or a lost owner file waits for the next chance.
+- The marked path writes its own guard, `reoffering`, before the submit, and `reoffered` after it. A lost result line still leaves the guard, so the offer is never repeated.
+- An offer held by a draft or a lost owner file waits for the next chance. So does a plain submit that did not go out after its pickup: it moves to this marked path at the next chance.
 - Past a day it is final: logged `expired`, with `refused: "expired"` on the answer, so the page shows it was not confirmed.
 - A ledger lost or moved aside therefore never lets an answer out unmarked.
 

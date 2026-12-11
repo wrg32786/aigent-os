@@ -421,17 +421,17 @@ async function refuse($: $, id: string, version: number | undefined, why: string
 // One submit, only between turns, only into an empty prompt box, only while
 // this session still holds the owner file, and only once `submitting` is in
 // the ledger.
-async function submit($: $, item: string, text: string): Promise<'sent' | 'held' | 'failed'> {
+async function submit($: $, item: string, text: string, before = 'submitting', after = 'submitted'): Promise<'sent' | 'held' | 'failed'> {
   if (busy || !(await stillOwner($))) return 'held'
   if ((await $.prompt.read()).text !== '') return 'held'
-  if (!(await append($, item, 'submitting'))) return 'held'
+  if (!(await append($, item, before))) return 'held'
   try {
     await $.prompt.submit({ text })
   } catch {
     await append($, item, 'deferred:submit')
     return 'failed'
   }
-  await append($, item, 'submitted')
+  await append($, item, after)
   return 'sent'
 }
 
@@ -446,7 +446,7 @@ async function againOne($: $, list: InboxDoc[], ledger: Map<string, Entry>): Pro
   for (const doc of list) {
     if (!INBOX_ID.test(doc.id) || doc.data.ackAt !== undefined || doc.data.seen !== true || name(doc.data.pickedUpBy) !== config.agent) continue
     const item = itemId(doc.id, doc.data)
-    if (['reoffered', 'expired', 'acked-or-changed'].includes(ledger.get(item)?.status ?? '')) continue
+    if (['reoffering', 'reoffered', 'expired', 'acked-or-changed'].includes(ledger.get(item)?.status ?? '')) continue
     const got = await fresh($, doc.id)
     if (got === 'gone') continue
     if (typeof got === 'string') {
@@ -465,8 +465,7 @@ async function againOne($: $, list: InboxDoc[], ledger: Map<string, Entry>): Pro
       if (!(await append($, item, 'acked-or-changed'))) return 'held'
       continue
     }
-    const sent = await submit($, item, [AGAIN, inboxText(doc.id, got.d, got.a), ACK_LINE(doc.id)].join('\n'))
-    if (sent === 'sent') await append($, item, 'reoffered')
+    const sent = await submit($, item, [AGAIN, inboxText(doc.id, got.d, got.a), ACK_LINE(doc.id)].join('\n'), 'reoffering', 'reoffered')
     return sent === 'failed' ? 'held' : sent
   }
   return 'none'
@@ -527,7 +526,7 @@ export async function deliver($: $): Promise<void> {
       const first = wrote.find(isRecord)
       const results = first && Array.isArray(first.results) ? first.results : []
       if (!(isRecord(results[0]) && typeof results[0].version === 'number')) return
-      await submit($, item, `${inboxText(doc.id, got.d, got.a)}\n${ACK_LINE(doc.id)}`)
+      if ((await submit($, item, `${inboxText(doc.id, got.d, got.a)}\n${ACK_LINE(doc.id)}`)) !== 'sent') reoffer = true
       return
     }
   } finally {

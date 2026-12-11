@@ -34,6 +34,8 @@ type World = {
   after?: { path: string; run: () => void }
   // Every write to the ledger loses its version.
   ledgerFull?: boolean
+  // Ledger writes whose new last line has this status lose their version.
+  failStatus?: string
   interactive?: boolean
   // Seeded files whose mtime is now rather than long ago.
   freshFiles?: string[]
@@ -90,6 +92,7 @@ function rig(on: On, $: { session: { start: (e: never) => Promise<unknown>; end:
     }
     const now = versionOf(path)
     if (w.ledgerFull && path === LEDGER) return { value: { isSet: false, version: now } }
+    if (w.failStatus && path === LEDGER && e.text.trimEnd().split('\n').at(-1)!.includes(`"status":"${w.failStatus}"`)) return { value: { isSet: false, version: now } }
     if (e.ifVersion !== undefined && e.ifVersion !== now) return { value: { isSet: false, version: now } }
     files.set(path, e.text)
     versions.set(path, ++seq)
@@ -517,4 +520,30 @@ test('a closed decision is logged final and not refused', OPTS, async ($, on) =>
   expect(r.ledger().map(l => l.status)).toEqual(['error:inbox-closed'])
   expect(inbox.answers.lock!.data.refused).toBeUndefined()
   expect(r.submits).toEqual([])
+})
+
+test('a second offer whose result line is lost is not offered again on the next ticks', OPTS, async ($, on) => {
+  const id = `inbox:lock:1:${POSTED + 5}`
+  const inbox: Inbox = { answers: { lock: answer({ seen: true, pickedUpBy: 'gamma', pickedUpAt: NOW - 1_000 }) }, decisions: { lock: decision() } }
+  const r = rig(on, $, { inbox, failStatus: 'reoffered', files: { [LEDGER]: JSON.stringify({ id, status: 'submitted', at: NOW - 1_000 }) + '\n' } })
+  await r.start()
+  expect(r.submits).toHaveLength(1)
+  await r.turn()
+  await r.clock.advance(60_000)
+  await r.clock.settle()
+  expect(r.submits).toHaveLength(1)
+  expect(r.ledger().at(-1)).toEqual(expect.objectContaining({ id, status: 'reoffering' }))
+})
+
+test('an answer picked up but not sent goes to the marked path at the next chance, not to the next start', OPTS, async ($, on) => {
+  const inbox: Inbox = { answers: { lock: answer() }, decisions: { lock: decision() } }
+  const w: World = { inbox, failStatus: 'submitting' }
+  const r = rig(on, $, w)
+  await r.start()
+  expect(r.submits).toEqual([])
+  expect(inbox.answers.lock!.data).toEqual(expect.objectContaining({ seen: true, pickedUpBy: 'gamma' }))
+  w.failStatus = undefined
+  await r.turn()
+  expect(r.submits).toHaveLength(1)
+  expect(r.submits[0]!.split('\n')[0]).toBe('(Again, after a restart or a clear: act on it only if you have not already.)')
 })
