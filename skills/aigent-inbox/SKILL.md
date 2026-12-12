@@ -11,6 +11,11 @@ You reach the inbox with the claude.ai artifacts tools: `db_list`, `db_get` and 
 
 Use the inbox for everything that waits on the operator: decisions only they can make, urgent items (set `due`), and every page or file you make for them. Not only chat, email, or a message to another agent.
 
+**An empty inbox means nothing is waiting on the operator.**
+
+- If something is not an open card, it is not waiting on them. Never hold work on them for it: post the card, or go on without them.
+- When their answer settles a card, close it, so the inbox goes back to empty.
+
 ## Ask
 
 Ask only when the operator's answer changes what you do next and you cannot settle it yourself. Before asking, read `rules/` (below).
