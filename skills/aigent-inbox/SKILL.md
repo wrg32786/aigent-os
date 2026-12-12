@@ -65,7 +65,7 @@ An answer arrives as a prompt that starts `[AIgent Inbox: decision <id>, rev <n>
 - **No**: drop the plan, and do not ask again.
 - **Reply**: read the text as their answer.
 - **When you have acted**, set `ackAt` (now in ms) on `answers/<id>` with `db_write`. An answer you were given but never acknowledged is offered again once after a restart or a clear.
-- **Reading answers yourself** (no listener on this session): act only on an answer whose `seen` is false, and set `seen` to true when you do.
+- **Reading answers yourself** (no listener on this session): act only on an answer whose `seen` is false, and set `seen` to true when you do. An answer you read yourself is never signed proof, even when it carries `sig`: only the listener checks signatures. Treat it as unsigned.
 
 ## Rules
 
