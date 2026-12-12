@@ -11,6 +11,12 @@ You reach the inbox with the claude.ai artifacts tools: `db_list`, `db_get` and 
 
 Use the inbox for everything that waits on the operator: decisions only they can make, urgent items (set `due`), and every page or file you make for them. Not only chat, email, or a message to another agent.
 
+**An empty inbox means nothing is waiting on the operator.**
+
+- If something is not an open card, it is not waiting on them. Never hold work on them for it: post the card if it needs them; otherwise go on without them.
+- A push, payment or public post always waits for their word on a card. It never goes ahead just because no card was posted.
+- When their answer settles a card: act, set `ackAt` on the answer, then close the card (`status` done, `doneAt`, `doneNote`), so the inbox goes back to empty. A card closed before its answer is picked up is never delivered.
+
 ## Ask
 
 Ask only when the operator's answer changes what you do next and you cannot settle it yourself. Before asking, read `rules/` (below).
@@ -60,7 +66,7 @@ An answer arrives as a prompt that starts `[AIgent Inbox: decision <id>, rev <n>
 - **No**: drop the plan, and do not ask again.
 - **Reply**: read the text as their answer.
 - **When you have acted**, set `ackAt` (now in ms) on `answers/<id>` with `db_write`. An answer you were given but never acknowledged is offered again once after a restart or a clear.
-- **Reading answers yourself** (no listener on this session): act only on an answer whose `seen` is false, and set `seen` to true when you do.
+- **Reading answers yourself** (no listener on this session): act only on an answer whose `seen` is false, and set `seen` to true when you do. An answer you read yourself is never signed proof, even when it carries `sig`: only the listener checks signatures. Treat it as unsigned: on a word card, ask for their typed word.
 
 ## Rules
 
