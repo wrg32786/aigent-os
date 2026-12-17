@@ -21,6 +21,20 @@ CAPTURE="$(printf '%s' "$INPUT" | node "$TRACKER" 2>/dev/null)"
 
 mkdir -p "$(dirname "$DAILY")"
 
+# The hook runs async, so two captures can land at once. Creating the file and adding the section
+# header are check-then-write, so take a short lock around the write: a mkdir lock (works on Windows
+# Git Bash, Linux and macOS bash 3.2). A lock older than a minute is left by a killed run: take it over.
+# The lock is never awaited for long; a capture that cannot get it in about 5 s is skipped, not blocked.
+LOCK="$DAILY.lock"
+got=0
+for _ in $(seq 1 50); do
+  if mkdir "$LOCK" 2>/dev/null; then got=1; break; fi
+  if [[ -n "$(find "$LOCK" -maxdepth 0 -mmin +1 2>/dev/null)" ]]; then rmdir "$LOCK" 2>/dev/null; continue; fi
+  sleep 0.1
+done
+[[ "$got" == 1 ]] || exit 0
+trap 'rmdir "$LOCK" 2>/dev/null' EXIT
+
 if [[ ! -f "$DAILY" ]]; then
   cat > "$DAILY" <<EOF_NOTE
 ---
