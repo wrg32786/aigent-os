@@ -125,7 +125,8 @@
           {
             "type": "command",
             "command": "bash \"__AIGENT_ROOT__/hooks/auto-capture.sh\"",
-            "timeout": 5
+            "timeout": 5,
+            "async": true
           }
         ]
       },

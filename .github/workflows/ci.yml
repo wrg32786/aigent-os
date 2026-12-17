@@ -46,6 +46,7 @@ jobs:
         run: |
           set -euo pipefail
           node --test tests/tool-tracker.test.cjs
+          node --test tests/auto-capture-concurrency.test.cjs
           node --test plugins/fleet-delivery/tests/move.test.mjs
           # imports the TypeScript source, so it needs a Node that strips types; pinned for this one command only
           npx --yes node@24.15.0 --test plugins/fleet-delivery/tests/supervisor-hold.test.mjs
