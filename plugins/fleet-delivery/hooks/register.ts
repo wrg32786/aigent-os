@@ -1715,6 +1715,18 @@ async function inboxCall($: $, tool: string, args: Record<string, unknown>): Pro
   }
 }
 
+// The seat each card names, by card id and answer, so an answer nobody has taken is not looked up again each tick.
+const inboxSeats = new Map<string, string>()
+async function inboxSeat($: $, id: string, rev: number, at: number): Promise<string | undefined> {
+  const key = `${id}:${rev}:${at}`
+  if (!inboxSeats.has(key)) {
+    const d = inboxGet(await inboxCall($, 'db_get', { path: `decisions/${id}` }))
+    if (!d) return undefined
+    inboxSeats.set(key, d.exists && d.data ? name(d.data.seat) : '')
+  }
+  return inboxSeats.get(key)
+}
+
 // One item per answer this seat has not had: unseen, or picked up by this seat
 // and not yet final in the log. The item id names the answer's rev and time, so
 // a reset `seen` replays nothing (the log keeps every id's newest line) and an
@@ -1722,19 +1734,16 @@ async function inboxCall($: $, tool: string, args: Record<string, unknown>): Pro
 async function inboxItems($: $, w: Where): Promise<Item[]> {
   if (!config.inboxSlug) return []
   const seat = config.inboxName || w.seat
-  // shortcut: one page of 200 answers and decisions a tick; follow nextCursor once an inbox holds more.
-  const answers = (inboxList(await inboxCall($, 'db_list', { collection: 'answers', limit: INBOX_LIST_LIMIT })) ?? []).filter(
-    a => INBOX_ID.test(a.id) && (a.data.seen !== true || name(a.data.pickedUpBy) === seat),
-  )
-  if (!answers.length) return []
-  const decisions = inboxList(await inboxCall($, 'db_list', { collection: 'decisions', limit: INBOX_LIST_LIMIT })) ?? []
-  const mine = new Set(decisions.filter(d => name(d.data.seat) === seat).map(d => d.id))
-  return answers
-    .filter(a => mine.has(a.id))
-    .map(a => {
-      const rev = inboxNum(a.data.rev), at = inboxNum(a.data.at)
-      return { id: `inbox:${a.id}:${rev}:${at}`, source: 'inbox', load: () => loadAnswer($, a.id, rev, at, seat) }
-    })
+  // The newest 200 answers, newest first: db_list goes by id, so there a late id falls off a long inbox.
+  const newest = { collection: 'answers', orderBy: { field: 'at', direction: 'desc' }, limit: INBOX_LIST_LIMIT }
+  const items: Item[] = []
+  for (const a of inboxList(await inboxCall($, 'db_query', newest)) ?? []) {
+    const rev = inboxNum(a.data.rev), at = inboxNum(a.data.at)
+    if (!INBOX_ID.test(a.id)) continue
+    if (a.data.seen === true ? name(a.data.pickedUpBy) !== seat : (await inboxSeat($, a.id, rev, at)) !== seat) continue
+    items.push({ id: `inbox:${a.id}:${rev}:${at}`, source: 'inbox', load: () => loadAnswer($, a.id, rev, at, seat) })
+  }
+  return items
 }
 
 // Re-reads the answer and its decision just before the submit, checks them,

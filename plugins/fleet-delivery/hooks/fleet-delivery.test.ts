@@ -295,7 +295,7 @@ function seat(on: On, world: World = {}) {
     return { text: e.text }
   })
   // The artifacts connector, in its own reply shapes: a notice line, then the
-  // documents inside a wrapper tag (db_list one {data, id, version} a line,
+  // documents inside a wrapper tag (db_query one {data, id, version} a line,
   // db_get the document alone), and db_write's {results}.
   const mcpCalls: { tool: string; args: Record<string, unknown> }[] = []
   const verifies: { argv: string[]; stdin?: string }[] = []
@@ -310,10 +310,13 @@ function seat(on: On, world: World = {}) {
     if (e.tool === 'get_artifact') {
       return { value: { isError: false, content: [{ type: 'text', text: JSON.stringify({ version: inbox.live ?? 'v1' }) }] } }
     }
-    if (e.tool === 'db_list') {
-      const rows = e.args.collection === 'answers'
-        ? Object.entries(inbox.answers).map(([id, a]) => ({ data: a.data, id, version: a.version }))
-        : Object.entries(inbox.decisions).map(([id, data]) => ({ data, id, version: 1 }))
+    if (e.tool === 'db_query') {
+      expect(e.args.orderBy).toEqual({ field: 'at', direction: 'desc' })
+      expect(e.args.collection).toBe('answers')
+      const rows = Object.entries(inbox.answers)
+        .map(([id, a]) => ({ data: a.data, id, version: a.version }))
+        .sort((x, y) => Number(y.data.at) - Number(x.data.at))
+        .slice(0, Number(e.args.limit ?? 100))
       return wrapDocs({ notice: 'n', count: rows.length }, rows.map(row => JSON.stringify(row)))
     }
     if (e.tool === 'db_get') {
@@ -4383,12 +4386,36 @@ test('inbox: an answer this seat picked up but did not deliver is retried withou
   expect(w.ledger().filter(l => l.id.startsWith('inbox:')).length).toBeGreaterThan(1)
 })
 
+test('inbox: in an inbox of 450 cards, new answers on the first and the last card by id both arrive', WITH_INBOX, async ($, on) => {
+  const inbox: Inbox = {
+    answers: { 'a-first': answer({ at: POSTED + 6 }), 'z-last': answer({ at: POSTED + 7 }) },
+    decisions: { 'a-first': decision(), 'z-last': decision() },
+  }
+  for (let i = 0; i < 450; i++) {
+    inbox.answers[`old-${i}`] = answer({ seen: true, pickedUpBy: 'beta', at: POSTED - i })
+    inbox.decisions[`old-${i}`] = decision({ status: 'done' })
+  }
+  const w = world(on, $, { files: noRoomMail(), inbox })
+  await w.turn()
+  await w.turn()
+  expect(submits(w.log).map(s => /decision ([\w-]+),/.exec(s)?.[1]).sort()).toEqual(['a-first', 'z-last'])
+})
+
+test('inbox: a card that names another seat is looked up once, not every tick', WITH_INBOX, async ($, on) => {
+  const inbox: Inbox = { answers: { other: answer() }, decisions: { other: decision({ seat: 'beta' }) } }
+  const w = world(on, $, { files: noRoomMail(), inbox })
+  await w.turn()
+  await w.turn()
+  expect(submits(w.log)).toHaveLength(0)
+  expect(w.mcpCalls.filter(c => c.tool === 'db_get')).toHaveLength(1)
+})
+
 test('inbox: an answer another seat picked up is left alone', WITH_INBOX, async ($, on) => {
   const inbox: Inbox = { answers: { lock: answer({ seen: true, pickedUpBy: 'beta' }) }, decisions: { lock: decision() } }
   const w = world(on, $, { files: noRoomMail(), inbox })
   await w.turn()
   expect(submits(w.log)).toHaveLength(0)
-  expect(w.mcpCalls.map(c => c.tool)).toEqual(['db_list'])
+  expect(w.mcpCalls.map(c => c.tool)).toEqual(['db_query'])
 })
 
 test('inbox: off without inboxSlug, and a down connector delivers nothing and records nothing', CONFIGURED, async ($, on) => {
