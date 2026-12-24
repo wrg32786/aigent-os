@@ -2,7 +2,7 @@
 // pre-permission-interlock.mjs -- the bounded pre-permission interlock (#104).
 //
 // ONE FILE, TWO CALLERS, ONE IMPLEMENTATION. Run directly it is the
-// PreToolUse / PostToolUse / Stop hook; imported it is the library the managed
+// PreToolUse / PostToolUse / PostToolUseFailure / Stop hook; imported it is the library the managed
 // runner (daemons/pty-runner.mjs) uses for the same gate and the same state
 // file. That is deliberate rather than tidy: a mutual-exclusion protocol with
 // two implementations has two chances to disagree about what "held" means, and
@@ -130,7 +130,7 @@ export const PROOF_NAME = 'proof.json';
 // reachable by `touch`: a file whose content a human has to mean.
 // The events this hook handles. Used to validate the argv the template passes,
 // so a stray argument cannot masquerade as an event name.
-export const INTERLOCK_EVENTS = Object.freeze(new Set(['PreToolUse', 'PostToolUse', 'Stop']));
+export const INTERLOCK_EVENTS = Object.freeze(new Set(['PreToolUse', 'PostToolUse', 'PostToolUseFailure', 'Stop']));
 // ─── EVERY WAY `PreToolUse` CAN DENY ────────────────────────────────────────
 // Exported so the enumeration vector derives its rows from the CODE rather than
 // from a hand-written table, which is the lesson of its own near-miss: the
@@ -1266,7 +1266,16 @@ export function runHook({
         state.last_event = 'PreToolUse:denied';
         state.last_event_at = now();
         writeState({ dir, state, fsImpl, pid });
-        return { action: 'deny', code: 'interlock-pending-overflow', detail: { max: PENDING_MAX } };
+        const tools = {};
+        for (const entry of Object.values(state.pending)) {
+          // `tool` was stored through inert(), which wraps it in quotes.
+          const tool = String(entry?.tool ?? 'unknown').replace(/^"|"$/g, '');
+          tools[tool] = (tools[tool] ?? 0) + 1;
+        }
+        // Largest first: denyReasonFor cuts the detail at 200 characters.
+        const byTool = Object.entries(tools).sort((a, b) => b[1] - a[1])
+          .map(([tool, count]) => `${tool} x${count}`).join(', ');
+        return { action: 'deny', code: 'interlock-pending-overflow', detail: { max: PENDING_MAX, tools: byTool } };
       }
       let transcriptSize = null;
       try {
@@ -1280,7 +1289,12 @@ export function runHook({
         transcript_size: transcriptSize,
       };
       countPreRun(state, toolUseId, payload);
-    } else if (event === 'PostToolUse') {
+    } else if (event === 'PostToolUse' || event === 'PostToolUseFailure') {
+      // A call that ran and failed gets PostToolUseFailure INSTEAD of
+      // PostToolUse, with the same tool_use_id (measured 2026-12-24, binary
+      // 2.1.358: Bash, Read, an MCP error result, an MCP protocol error).
+      // Without it 64 failed calls in one turn filled the map and every tool
+      // was refused until Stop. Only the id that failed is cleared.
       const toolUseId = typeof payload.tool_use_id === 'string' ? payload.tool_use_id : null;
       if (toolUseId !== null) delete state.pending[toolUseId];
       state.post_runs = (Number(state.post_runs) || 0) + 1;
@@ -1294,7 +1308,7 @@ export function runHook({
       state.stop_runs = (Number(state.stop_runs) || 0) + 1;
     } else {
       // An event this hook does not handle. Not a denial: the template wires
-      // only the three, so reaching here means the event name itself could not
+      // only the four, so reaching here means the event name itself could not
       // be established -- and the PreToolUse case was already denied above,
       // before the gate, on the argv the template supplies.
       return { action: 'inert', code: 'interlock-unknown-event', detail: { event: inert(String(event), 40) } };
@@ -1465,6 +1479,13 @@ function hookMain() {
       `${verdict.code} -- this tool call reached the permission check with the `
       + `interlock not protecting it; automatic runner input must stay disabled. `
       + `${inert(JSON.stringify(verdict.detail ?? null), 300)}`,
+    );
+  }
+  if (verdict.code === 'interlock-pending-overflow') {
+    logErr(
+      process.env.AIGENT_ROOT || process.env.CLAUDE_PROJECT_DIR || payload?.cwd || '',
+      'pre-permission-interlock',
+      `${verdict.code} -- tool call refused, calls still pending by tool: ${verdict.detail.tools}`,
     );
   }
   if (verdict.action === 'deny') {
