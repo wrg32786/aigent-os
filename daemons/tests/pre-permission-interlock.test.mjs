@@ -16,6 +16,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
+import { spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -392,6 +393,57 @@ test('#104 G9 a pending map at its cap DENIES rather than discarding a call or g
       'the two alternatives are discarding a pending call (the fail-open) and an '
       + 'unbounded file; a denial is neither');
     assert.equal(verdict.code, 'interlock-pending-overflow');
+  });
+});
+
+test('#104 G9b failed calls clear by id: 64 failures in one turn do not lock the seat out, and an open dialog still holds', () => {
+  withScratch('g9b', (fx) => {
+    bind(fx);
+    const call = (event, id) => runHook({
+      payload: hookPayload({ tool_use_id: id, tool_name: 'Read' }),
+      event,
+      env: fx.env,
+      now: () => 5,
+      sleep: () => {},
+    });
+    // A dialog that nobody has answered. It must outlive every failure below.
+    assert.equal(call('PreToolUse', 'toolu_DIALOG').action, 'allow');
+    for (let i = 0; i < PENDING_MAX; i += 1) {
+      assert.equal(call('PreToolUse', `toolu_F${i}`).action, 'allow', `call ${i} in the turn`);
+      call('PostToolUseFailure', `toolu_F${i}`);
+    }
+    assert.equal(call('PreToolUse', 'toolu_NEXT').action, 'allow', 'no Stop has fired and the seat still works');
+    call('PostToolUse', 'toolu_NEXT');
+
+    // A failure with no id names no call, so it clears nothing.
+    call('PostToolUseFailure', undefined);
+    const { state } = readState({ dir: fx.dir });
+    assert.deepEqual(Object.keys(state.pending), ['toolu_DIALOG'], 'only the ids that failed were cleared');
+    assert.equal(pendingProblem(state, { now: 6 })?.code, 'interlock-permission-pending', 'the open dialog holds the gate');
+  });
+});
+
+test('#104 G9c an overflow names the tools holding the map, in the refusal and in the error log', () => {
+  withScratch('g9c', (fx) => {
+    bind(fx);
+    for (let i = 0; i < PENDING_MAX; i += 1) {
+      runHook({
+        payload: hookPayload({ tool_use_id: `toolu_${i}`, tool_name: i < 4 ? 'Read' : 'mcp__x__db_list' }),
+        event: 'PreToolUse', env: fx.env, now: () => 5, sleep: () => {},
+      });
+    }
+    const run = spawnSync(process.execPath, [HOOK_PATH, 'PreToolUse'], {
+      input: JSON.stringify(hookPayload({ tool_use_id: 'toolu_ONE_TOO_MANY', tool_name: 'Bash' })),
+      env: { ...process.env, ...fx.env, AIGENT_ROOT: path.join(fx.base, 'project'), AIGENT_STATE_HOME_DIR: '' },
+      encoding: 'utf8',
+    });
+    assert.equal(run.status, 2, run.stderr);
+    const reason = JSON.parse(run.stdout).hookSpecificOutput.permissionDecisionReason;
+    const log = fs.readFileSync(path.join(fx.memRoot, '.daemon-errors.log'), 'utf8');
+    for (const text of [reason, log]) {
+      assert.match(text, /interlock-pending-overflow/);
+      assert.match(text, /mcp__x__db_list x60, Read x4\b/, 'largest first');
+    }
   });
 });
 

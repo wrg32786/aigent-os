@@ -640,7 +640,7 @@ the run-4 figures. So the second mechanism does not read a record of what the
 child *did*; it takes a lock the child's own permission check has to take too.
 
 `daemons/pre-permission-interlock.mjs` is one file with two callers: run
-directly it is the `PreToolUse` / `PostToolUse` / `Stop` hook, imported it is
+directly it is the `PreToolUse` / `PostToolUse` / `PostToolUseFailure` / `Stop` hook, imported it is
 the library the runner uses for the same gate and the same state file. That is
 deliberate rather than tidy -- a mutual-exclusion protocol with two
 implementations has two chances to disagree about what *held* means.
@@ -1029,7 +1029,9 @@ Four legs, **all required**, each with its own refusal:
 
 Plus `interlock-hook-not-wired`: the hook must appear under `PreToolUse`,
 `PostToolUse` **and** `Stop` with a matcher that matches every tool (`""`, `"*"`
-or `".*"`), in **one** settings file the runner can read.
+or `".*"`), in **one** settings file the runner can read. `PostToolUseFailure` is
+wired by the template but not required: without it a failed call waits for `Stop`,
+which only holds automatic writes longer.
 
 Which files those are depends on `CLAUDE_CONFIG_DIR`, and getting that wrong was
 a defect found in a *different* track (#103, where a plugin detector always read
@@ -1195,7 +1197,8 @@ writes, it does not permit them. `#104 I4c`.
 | path | covers | measured |
 |---|---|---|
 | `PostToolUse` for the id | an allowed call that ran | yes -- the allowed `Glob` produced one |
-| `Stop` sweep | **every** other outcome: denied, cancelled, errored, abandoned | yes -- the denied `Read` produced **no** `PostToolUse`, so this is the load-bearing path for the case that has to recover |
+| `PostToolUseFailure` for the id | an allowed call that ran and failed | yes, on 2.1.358 (2026-12-24) -- a Bash exit 3, a `Read` of a missing file, an MCP error result and an MCP protocol error each produced one, with the same `tool_use_id`, and no `PostToolUse` |
+| `Stop` sweep | **every** other outcome: denied, cancelled, abandoned | yes -- the denied `Read` produced **no** `PostToolUse`, so this is the load-bearing path for the case that has to recover |
 | nonce rotation | a rebind, a relaunch | the new binding ignores the old directory entirely |
 
 The `Stop` sweep is sound because `Stop` fires when the assistant has finished
