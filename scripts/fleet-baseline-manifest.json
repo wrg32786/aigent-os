@@ -1,7 +1,7 @@
 {
   "schema": "FleetBaselineManifest/v8",
-  "baseline_id": "aigent-os-2026-12-10-4e6d2497",
-  "public_product_commit": "4e6d2497e24e728ec42661de32ab71164443833b",
+  "baseline_id": "aigent-os-2026-12-24-25dc9c91",
+  "public_product_commit": "25dc9c91e3a2ec4be6218801b5bd968ab9b52014",
   "notes": [
     "Every sha256 below is the blob at public_product_commit. .gitattributes forces eol=lf, so an installed tree's bytes match on every platform.",
     "Population rule: every executable .claude/settings.json.template wires as a hook or statusLine, plus the entry points install.sh names by path (managed runner, its dependency root, managed launcher), the settings template, the post-compact rule, and the system kernel root.",
@@ -84,7 +84,8 @@
     "v8 recut for the composer wedge (556e95a4): pins that moved: daemons/pty-runner.mjs. nothing is logged after the refusal budget-spent notice.",
     "v8 recut for the hook text and delivery fixes (8151d4d0): pins that moved: daemons/sessionstart-reinject.mjs, daemons/resume-verb.mjs, daemons/precompact-flush.mjs, daemons/model-tier-guard.mjs, daemons/capsule-nudge.mjs, hooks/security-scan.sh. Model-facing hook text is corrected (session start names /resume; the capsule nudge says only that a refresh cycle is open; the security scan warning and the model-tier advisory are additionalContext; the model-tier guard is silent on an omitted model in advisory mode, denies it in enforce mode, and names the declared model to pass, shown cut past 80 characters, with names, models and file names printed as written), and cut text ends with a marker. Every other hash was recomputed from this baseline's commit and found unchanged. Recomputed: 39 pinned, 39 matching, 0 missing; no pin was added or removed. public_product_commit names that commit, so the merge that lands this baseline must be a normal merge, never a squash.",
     "v8 recut for the live-path guard (5c6aa21c): pins that moved: .claude/settings.json.template. daemons/live-path-guard.mjs is newly pinned as the PreToolUse hook on Bash and PowerShell that refuses removing a folder a plugin registry or settings file still names, and the settings template moved with it. Population 39 -> 40. Every other hash was recomputed from this baseline's commit and found unchanged. Recomputed: 40 pinned, 40 matching, 0 missing; one pin was added and none removed. public_product_commit names that commit, so the merge that lands this baseline must be a normal merge, never a squash.",
-    "v8 recut for the prompt cleanup, hook retirements and token ledger (4e6d2497): pins that moved: daemons/statusline-ctx.sh, daemons/resume-verb.mjs, daemons/pre-permission-interlock.mjs, hooks/log-token-usage.sh, .claude/settings.json.template. daemons/ctx-refresh-sensor.mjs, hooks/suggest-compact.sh, daemons/discipline-check.mjs and daemons/gateguard.mjs are retired, unpinned and dropped from hook_commands; the settings template moved with them, and comments in daemons/statusline-ctx.sh and daemons/pre-permission-interlock.mjs no longer name them. The post-clear procedure states its act-now rule once, and the token ledger hook runs hooks/log-token-usage.mjs, which reads the session transcript where Claude Code writes it and prices current models. Population 40 -> 36. Every other hash was recomputed from this baseline's commit and found unchanged. Recomputed: 36 pinned, 36 matching, 0 missing; no pin was added and four were removed. public_product_commit names that commit, so the merge that lands this baseline must be a normal merge, never a squash."
+    "v8 recut for the prompt cleanup, hook retirements and token ledger (4e6d2497): pins that moved: daemons/statusline-ctx.sh, daemons/resume-verb.mjs, daemons/pre-permission-interlock.mjs, hooks/log-token-usage.sh, .claude/settings.json.template. daemons/ctx-refresh-sensor.mjs, hooks/suggest-compact.sh, daemons/discipline-check.mjs and daemons/gateguard.mjs are retired, unpinned and dropped from hook_commands; the settings template moved with them, and comments in daemons/statusline-ctx.sh and daemons/pre-permission-interlock.mjs no longer name them. The post-clear procedure states its act-now rule once, and the token ledger hook runs hooks/log-token-usage.mjs, which reads the session transcript where Claude Code writes it and prices current models. Population 40 -> 36. Every other hash was recomputed from this baseline's commit and found unchanged. Recomputed: 36 pinned, 36 matching, 0 missing; no pin was added and four were removed. public_product_commit names that commit, so the merge that lands this baseline must be a normal merge, never a squash.",
+    "v8 recut for failed tool calls in the interlock (25dc9c91): pins that moved: daemons/pre-permission-interlock.mjs, .claude/settings.json.template. The interlock now also runs on PostToolUseFailure and clears that one call by its id, and an overflow names the tools holding the list; the settings template wires the new event. Every other hash was recomputed from this baseline's commit and found unchanged. Recomputed: 36 pinned, 36 matching, 0 missing; no pin was added or removed. public_product_commit names that commit, so the merge that lands this baseline must be a normal merge, never a squash."
   ],
   "required_files": {
     "daemons/statusline-ctx.sh": "3a8e9a5b150628ac334823190e35a0cdeb20dace350f18a72ee330c0b86feb7b",
@@ -94,7 +95,7 @@
     "daemons/userpromptsubmit-journal.mjs": "9ae9f9953e3a132b0671b8c017324366463b8efd5bdb687901522573fdc13462",
     "daemons/precompact-flush.mjs": "33a2c758d2c1299365ff08e9e11a3cd61f551e739168e9d11c4a699569193e02",
     "daemons/model-tier-guard.mjs": "6a244440d2778fc36c5605041be4956491fb5bee7623245e87636b98d97301a5",
-    "daemons/pre-permission-interlock.mjs": "c3b2a83b5232926fc27cf3a598ab5a957845cddd18e8e929f8723f7e772672da",
+    "daemons/pre-permission-interlock.mjs": "c9d0720ced2cc5d044cdeab62ffa97a1d9a2c40b00e98ced188126f369a5611b",
     "daemons/capsule-nudge.mjs": "4f0e73d06ed967b206c9edcf18b36d533308fdb42e0f76ab02fce8cf4dc8739b",
     "daemons/live-path-guard.mjs": "92cb9420af798e2638fc3fb1f397461451e692e9f7bac8852ed338c473d3a545",
     "daemons/memory-budget-guard.mjs": "78098d5281c28e61380bf09956f609a6721eff47f5e63a9fe80589250f0b10a2",
@@ -104,7 +105,7 @@
     "hooks/session-capture-summary.sh": "3867124cb1fd3b526a693eaf9b23d164644f04c61eec09d50552d6dc8ef53aef",
     "hooks/log-token-usage.sh": "a5999f2a2b90627a6b5253b52b547dd07c39e8dcad57329df85d840f87cd127f",
     "daemons/sessionend-flush.mjs": "d78b4c848f3be48e6eeaedaeb4fc1126803428fb1c9ab0f82b50363ee9e59974",
-    ".claude/settings.json.template": "3c2dba5bf7281b9dbbe9200b0775120a46df5407c5ffc7b87d06d4b4c14e2407",
+    ".claude/settings.json.template": "ad93f8fea2cdfc985f03a7b7e3cc51a1b744f9c3e42bb116efa3f8f78b20065b",
     "system/00_identity.md": "593db8cc6acff24e6fb46e2afaf37b2d47d7b571d70b745a8dc6ac322a15d5b9",
     "daemons/pty-runner.mjs": "d4d60a64aaf84caf8740d751dc20eda59201195bec72580a70f0025f831b7d36",
     "daemons/auto-clear-transport.mjs": "ff6c862edb038efe202acdca595be911c5b00bb0f28d52ae6cfb42916be38c4a",

@@ -682,7 +682,7 @@ test('an installed interlock hook that is missing attests NONCOMPLIANT', () => {
     const manifest = readManifest();
     const settingsPath = path.join(root, ...manifest.required_settings.path.split('/'));
     const parsed = JSON.parse(readFileSync(settingsPath, 'utf8'));
-    for (const event of ['PreToolUse', 'PostToolUse', 'Stop']) {
+    for (const event of ['PreToolUse', 'PostToolUse', 'PostToolUseFailure', 'Stop']) {
       for (const group of parsed.hooks[event]) {
         group.hooks = group.hooks.filter(({ command }) => !command.includes('pre-permission-interlock.mjs'));
       }
@@ -1005,10 +1005,10 @@ const REGISTRY = 'daemons/semantic-search/namespace-registry.json';
 test('v8 manifest identity pins the recut population', () => {
   const manifest = readManifest();
   assert.equal(manifest.schema, 'FleetBaselineManifest/v8');
-  assert.equal(manifest.baseline_id, 'aigent-os-2026-12-10-4e6d2497');
+  assert.equal(manifest.baseline_id, 'aigent-os-2026-12-24-25dc9c91');
   assert.equal(
     manifest.public_product_commit,
-    '4e6d2497e24e728ec42661de32ab71164443833b',
+    '25dc9c91e3a2ec4be6218801b5bd968ab9b52014',
   );
   assert.ok(
     manifest.baseline_id.endsWith(manifest.public_product_commit.slice(0, 8)),
