@@ -14,7 +14,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { validateCapsuleText } from '../capsule-verb.mjs';
 import { FRAMING_KEYS } from '../memory-hygiene/resume-framing.mjs';
 
@@ -640,7 +640,80 @@ test('a failed temporary write falls back to a direct capsule write', () => {
     assertWorkerFlushed(result);
     assert.equal(result.capsulePath, capsulePath);
     assert.match(result.doc, /DIRECT_WRITE_SENTINEL/);
-    assert.match(errorLog(fixture), /capsule tmp write failed; attempting direct write/);
+    assert.match(errorLog(fixture), /capsule tmp write failed/);
+  });
+});
+
+// Preload for the worker: capsule writes behave as on a full disk (the target is
+// truncated, then ENOSPC). STOP_WRITER_TMP_OK lets the tmp write land and blocks
+// the rename instead.
+function fullDiskEnv(fixture, extra = {}) {
+  const preload = path.join(fixture.base, 'full-disk.mjs');
+  writeFileSync(preload, `
+    import fs from 'node:fs';
+    import { syncBuiltinESMExports } from 'node:module';
+    const { writeFileSync, renameSync } = fs;
+    const tmpOk = process.env.STOP_WRITER_TMP_OK === '1';
+    const isTmp = (file) => /[\\\\/]capsules[\\\\/][^\\\\/]+[.]md[.]tmp$/.test(String(file));
+    const isCapsule = (file) => /[\\\\/]capsules[\\\\/][^\\\\/]+[.]md$/.test(String(file));
+    fs.writeFileSync = (file, data, ...rest) => {
+      if (isCapsule(file) || (isTmp(file) && !tmpOk)) {
+        writeFileSync(file, String(data).slice(0, 10));
+        throw Object.assign(new Error('ENOSPC: no space left on device, write'), { code: 'ENOSPC' });
+      }
+      return writeFileSync(file, data, ...rest);
+    };
+    fs.renameSync = (from, to) => {
+      if (tmpOk && isTmp(from)) throw Object.assign(new Error('EPERM: rename'), { code: 'EPERM' });
+      return renameSync(from, to);
+    };
+    syncBuiltinESMExports();
+  `);
+  return { NODE_OPTIONS: `--import=${pathToFileURL(preload).href}`, ...extra };
+}
+
+test('a full disk leaves an existing capsule byte-identical and does not advance state', () => {
+  withFixture((fixture) => {
+    const sessionId = 'fulldisk-existing';
+    const first = runWorker(fixture, [assistantEvent('FIRST_TURN')], { sessionId });
+    assertWorkerFlushed(first);
+
+    const events = [assistantEvent('FIRST_TURN'), assistantEvent('SECOND_TURN')];
+    const full = runWorker(fixture, events, { sessionId, env: fullDiskEnv(fixture) });
+    assert.equal(full.run.status, 0, full.run.stderr);
+    assert.match(full.run.stdout, /SWE_OUTCOME:error:write-failed/);
+    assert.equal(full.doc, first.doc);
+    assert.deepEqual(full.state, first.state);
+    assert.equal(existsSync(`${first.capsulePath}.tmp`), false);
+    assert.match(errorLog(fixture), /ENOSPC/);
+    assert.match(errorLog(fixture), /existing capsule left untouched/);
+
+    const retry = runWorker(fixture, events, { sessionId });
+    assertWorkerFlushed(retry);
+    assert.match(retry.doc, /SECOND_TURN/);
+  });
+});
+
+test('a full disk leaves no partial file for a new capsule', () => {
+  withFixture((fixture) => {
+    const sessionId = 'fullnew1-session';
+    const result = runWorker(fixture, [assistantEvent()], { sessionId, env: fullDiskEnv(fixture) });
+    assert.match(result.run.stdout, /SWE_OUTCOME:error:write-failed/);
+    assert.equal(result.state, null);
+    assert.equal(existsSync(expectedCapsulePath(fixture, sessionId)), false);
+  });
+});
+
+test('a complete temporary file survives when neither rename nor direct write lands', () => {
+  withFixture((fixture) => {
+    const sessionId = 'keeptmp1-session';
+    const result = runWorker(fixture, [assistantEvent('KEPT_IN_TMP')], {
+      sessionId,
+      env: fullDiskEnv(fixture, { STOP_WRITER_TMP_OK: '1' }),
+    });
+    assert.match(result.run.stdout, /SWE_OUTCOME:error:write-failed/);
+    assert.equal(result.state, null);
+    assert.match(readFileSync(`${expectedCapsulePath(fixture, sessionId)}.tmp`, 'utf8'), /KEPT_IN_TMP/);
   });
 });
 

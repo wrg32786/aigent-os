@@ -1102,8 +1102,10 @@ ${CAPSULE_SECTIONS.map(({ title, anchor }) => `## ${title}\n${anchor}`).join('\n
   }
 
   // Write the capsule. tmp+rename first; if rename can't land (AV lock etc.),
-  // fall back to a direct write — non-atomicity beats data loss. If NOTHING
-  // lands, exit WITHOUT advancing state so next turn retries this same delta.
+  // fall back to a direct write — non-atomicity beats data loss. A direct write
+  // truncates its target first, so when the tmp write itself failed (a full
+  // disk) it may only create a capsule, never replace an existing one. If
+  // NOTHING lands, exit WITHOUT advancing state so next turn retries this delta.
   const tmp = capPath + '.tmp';
   let committed = false;
   let staged = false;
@@ -1111,8 +1113,9 @@ ${CAPSULE_SECTIONS.map(({ title, anchor }) => `## ${title}\n${anchor}`).join('\n
     writeFileSync(tmp, doc);
     staged = true;
   } catch (e) {
-    logErr(root, `capsule tmp write failed; attempting direct write: ${e?.message || e}`);
+    logErr(root, `capsule tmp write failed: ${e?.message || e}`);
   }
+  const capExists = existsSync(capPath);
   if (staged) {
     try { renameSync(tmp, capPath); committed = true; } catch {
       try { rmSync(capPath, { force: true }); renameSync(tmp, capPath); committed = true; } catch {
@@ -1121,12 +1124,17 @@ ${CAPSULE_SECTIONS.map(({ title, anchor }) => `## ${title}\n${anchor}`).join('\n
       }
     }
   }
-  if (!committed) {
+  if (!committed && !staged && capExists) {
+    logErr(root, 'existing capsule left untouched; state NOT advanced, will retry next turn');
+  } else if (!committed) {
     try { writeFileSync(capPath, doc); committed = true; } catch (e3) {
+      // A partial new file has no usable content; the next turn must not append to it.
+      if (!capExists) { try { rmSync(capPath, { force: true }); } catch {} }
       logErr(root, `capsule write failed (tmp+rename AND direct): ${e3?.message || e3} — state NOT advanced, will retry next turn`);
     }
   }
-  try { rmSync(tmp, { force: true }); } catch {}
+  // After a failed direct write, a complete tmp is the only good copy: keep it.
+  if (committed || !staged) { try { rmSync(tmp, { force: true }); } catch {} }
   if (!committed) { outcome = 'error:write-failed'; process.exit(0); }
 
   // Pointer: aigent-OS is single-operator, so the pointer always lives at
