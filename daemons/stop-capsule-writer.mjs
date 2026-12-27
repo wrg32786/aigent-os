@@ -1161,8 +1161,8 @@ ${CAPSULE_SECTIONS.map(({ title, anchor }) => `## ${title}\n${anchor}`).join('\n
 process.exit(0);
 }
 
-// Atomic-ish JSON state write (tmp+rename, direct-write fallback) — the same
-// discipline as the capsule doc; a torn state file causes duplicate-merge noise.
+// Atomic-ish JSON state write (tmp+rename, direct-write fallback). Unlike the capsule,
+// this file can be rebuilt; a torn one causes duplicate-merge noise.
 // Every receipt leaves here carrying WRITER_IDENTITY; callers cannot omit it.
 function writeState(file, obj) {
   const stamped = { ...obj, ...WRITER_IDENTITY };
