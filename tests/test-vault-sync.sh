@@ -57,6 +57,13 @@ run_cycle() {
   )
 }
 
+# The CLI prints its result as one JSON line and nothing else.
+expect_result() {
+  local out="$1" want="$2" label="$3"
+  [[ "$out" == '{"ok":'*'}' && "$out" != *$'\n'* && "$out" == *"$want"* ]] \
+    || fail "$label: expected one JSON line with $want, got: $out"
+}
+
 # ── 1. Configured remote: close creates and pushes a verified commit ──────────
 REMOTE_WORK="$WORK/remote-cycle"
 REMOTE_BARE="$WORK/remote-cycle.git"
@@ -83,7 +90,7 @@ printf '{"offset":34}\n' > "$REMOTE_WORK/memory/runtime/stop-writer/session.json
 printf '%s\n' '---' 'id: test-remote-cycle' '---' 'durable memory' \
   > "$REMOTE_WORK/vault/memory/capsules/remote-cycle.md"
 REMOTE_OUT="$(run_cycle "$REMOTE_WORK" 'test capsule-cycle close' 2>&1)"
-[[ -z "$REMOTE_OUT" ]] || fail "successful cycle produced output: $REMOTE_OUT"
+expect_result "$REMOTE_OUT" '"ok":true,"committed":true,"pushed":true' 'successful cycle'
 LOCAL_AFTER="$(git -C "$REMOTE_WORK" rev-parse HEAD)"
 REMOTE_AFTER="$(git --git-dir="$REMOTE_BARE" rev-parse refs/heads/main)"
 [[ "$REMOTE_AFTER" != "$REMOTE_BEFORE" ]] || fail 'remote HEAD did not advance'
@@ -112,7 +119,7 @@ grep -F 'node daemons/vault-sync.mjs' "$ROOT/skills/context-capsule/SKILL.md" >/
   || fail 'explicit capsule close is not wired to vault sync'
 printf '[1/%d] configured capsule cycle: committed, pushed, verified\n' "$TOTAL"
 
-# ── 2. No remote: completely silent no-op, no local commit ───────────────────
+# ── 2. No remote: clean no-op, no local commit ───────────────────
 NO_REMOTE_WORK="$WORK/no-remote"
 make_vault "$NO_REMOTE_WORK"
 NO_REMOTE_BEFORE="$(git -C "$NO_REMOTE_WORK" rev-parse HEAD)"
@@ -123,7 +130,7 @@ NO_REMOTE_OUTSIDE_BEFORE="$(git hash-object "$NO_REMOTE_OUTSIDE")"
 make_symlink "$NO_REMOTE_OUTSIDE" \
   "$NO_REMOTE_WORK/vault/memory/capsules/no-remote-outside.md"
 NO_REMOTE_OUT="$(run_cycle "$NO_REMOTE_WORK" 'no remote' 2>&1)"
-[[ -z "$NO_REMOTE_OUT" ]] || fail "no-remote cycle produced output: $NO_REMOTE_OUT"
+expect_result "$NO_REMOTE_OUT" '"ok":true,"committed":false,"pushed":false,"detail":"no remote configured"' 'no-remote cycle'
 [[ "$(git -C "$NO_REMOTE_WORK" rev-parse HEAD)" == "$NO_REMOTE_BEFORE" ]] \
   || fail 'no-remote cycle created a commit'
 [[ -z "$(git -C "$NO_REMOTE_WORK" diff --cached --name-only)" ]] \
@@ -134,7 +141,7 @@ NO_REMOTE_OUT="$(run_cycle "$NO_REMOTE_WORK" 'no remote' 2>&1)"
   || fail 'no-remote cycle touched an outside symlink target'
 [[ ! -e "$NO_REMOTE_WORK/vault/memory/.daemon-errors.log" ]] \
   || fail 'no-remote cycle wrote an error log'
-printf '[2/%d] no remote: clean silent no-op\n' "$TOTAL"
+printf '[2/%d] no remote: clean no-op\n' "$TOTAL"
 
 # ── 3. Push failure: local commit remains, one log line, lifecycle exits 0 ───
 FAIL_WORK="$WORK/push-failure"
@@ -146,7 +153,7 @@ git -C "$FAIL_WORK" remote set-url --push origin "$WORK/missing/push-failure.git
 git -C "$FAIL_WORK" config --local --add aigent.vaultSyncPushUrl "$WORK/missing/push-failure.git"
 printf 'retry me\n' > "$FAIL_WORK/vault/memory/capsules/push-failure.md"
 FAIL_OUT="$(run_cycle "$FAIL_WORK" 'push failure' 2>&1)"
-[[ -z "$FAIL_OUT" ]] || fail "push failure escaped to lifecycle output: $FAIL_OUT"
+expect_result "$FAIL_OUT" '"ok":false,"committed":true,"pushed":false,"detail":"git push failed' 'push failure'
 git -C "$FAIL_WORK" log -1 --format=%s | grep -q '^vault sync: push failure ' \
   || fail "push failure did not leave a local sync commit: $(git -C "$FAIL_WORK" log -1 --format=%s); $(sed -n '1p' "$FAIL_WORK/vault/memory/.daemon-errors.log" 2>/dev/null || true)"
 [[ "$(git --git-dir="$FAIL_BARE" rev-parse refs/heads/main)" == "$FAIL_REMOTE_BEFORE" ]] \
@@ -169,7 +176,7 @@ ROUTE_REMOTE_BEFORE="$(git --git-dir="$ROUTE_BARE" rev-parse refs/heads/main)"
 git -C "$ROUTE_WORK" config branch.main.pushRemote unavailable
 printf 'wrong remote guard\n' > "$ROUTE_WORK/vault/memory/capsules/wrong-remote.md"
 ROUTE_OUT="$(run_cycle "$ROUTE_WORK" 'wrong remote' 2>&1)"
-[[ -z "$ROUTE_OUT" ]] || fail "invalid pushRemote escaped to lifecycle output: $ROUTE_OUT"
+expect_result "$ROUTE_OUT" '"ok":false,"committed":false,"pushed":false' 'invalid pushRemote'
 [[ "$(git -C "$ROUTE_WORK" rev-parse HEAD)" == "$ROUTE_LOCAL_BEFORE" ]] \
   || fail 'invalid pushRemote created a local commit'
 [[ "$(git --git-dir="$ROUTE_BARE" rev-parse refs/heads/main)" == "$ROUTE_REMOTE_BEFORE" ]] \
@@ -191,7 +198,7 @@ printf 'must remain outside\n' > "$OUTSIDE_FILE"
 OUTSIDE_BEFORE="$(git hash-object "$OUTSIDE_FILE")"
 make_symlink "$OUTSIDE_FILE" "$LINK_WORK/vault/memory/capsules/outside.md"
 LINK_OUT="$(run_cycle "$LINK_WORK" 'symlink refusal' 2>&1)"
-[[ -z "$LINK_OUT" ]] || fail "symlink refusal escaped to lifecycle output: $LINK_OUT"
+expect_result "$LINK_OUT" '"ok":false,"committed":false,"pushed":false' 'symlink refusal'
 [[ "$(git -C "$LINK_WORK" rev-parse HEAD)" == "$LINK_LOCAL_BEFORE" ]] \
   || fail 'symlink refusal created a local commit'
 [[ "$(git --git-dir="$LINK_BARE" rev-parse refs/heads/main)" == "$LINK_REMOTE_BEFORE" ]] \
@@ -218,7 +225,7 @@ rm "$GIT_LINK_WORK/.git/logs/HEAD"
 make_symlink "$GIT_OUTSIDE_DIR/sentinel" "$GIT_LINK_WORK/.git/logs/HEAD"
 printf 'must not commit\n' > "$GIT_LINK_WORK/vault/memory/capsules/git-link.md"
 GIT_LINK_OUT="$(run_cycle "$GIT_LINK_WORK" 'git symlink refusal' 2>&1)"
-[[ -z "$GIT_LINK_OUT" ]] || fail "git symlink refusal escaped to lifecycle output: $GIT_LINK_OUT"
+expect_result "$GIT_LINK_OUT" '"ok":false,"committed":false,"pushed":false' 'git symlink refusal'
 [[ "$(git -C "$GIT_LINK_WORK" rev-parse HEAD)" == "$GIT_LINK_LOCAL_BEFORE" ]] \
   || fail 'git-control symlink refusal created a local commit'
 [[ "$(git --git-dir="$GIT_LINK_BARE" rev-parse refs/heads/main)" == "$GIT_LINK_REMOTE_BEFORE" ]] \
@@ -242,7 +249,7 @@ printf '%s\n' '---' 'id: test-declared-cycle' '---' 'declared memory' \
   > "$DECLARED_WORK/memory/capsules/declared-cycle.md"
 printf 'dead default tree\n' > "$DECLARED_WORK/vault/memory/capsules/dead.md"
 DECLARED_OUT="$(run_cycle "$DECLARED_WORK" 'declared root' 2>&1)"
-[[ -z "$DECLARED_OUT" ]] || fail "declared-root cycle produced output: $DECLARED_OUT"
+expect_result "$DECLARED_OUT" '"ok":true,"committed":true,"pushed":true' 'declared-root cycle'
 DECLARED_AFTER="$(git --git-dir="$DECLARED_BARE" rev-parse refs/heads/main)"
 git --git-dir="$DECLARED_BARE" show \
   "$DECLARED_AFTER:memory/capsules/declared-cycle.md" | grep -q 'declared memory' \

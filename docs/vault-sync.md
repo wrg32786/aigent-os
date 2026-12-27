@@ -6,12 +6,13 @@ product's `origin` after cloning, is not permission to publish memory there.
 
 ## Default and upgrade behavior
 
-With no remote, sync remains a silent no-op. With a remote but no matching local
+With no remote, sync remains a no-op. With a remote but no matching local
 approval, the helper refuses before staging, committing or pushing. Local capsule
 files remain untouched. The API returns `ok: false`, `committed: false` and
 `pushed: false`; a sanitized `vault-sync` record goes to the resolved memory
-root's `.daemon-errors.log`. The CLI still exits 0 without output so a backup
-problem cannot wedge a capsule acknowledgement or clear. Exit 0 is not sync proof.
+root's `.daemon-errors.log`. The CLI prints the result as one JSON line and still
+exits 0, so a backup problem cannot wedge a capsule acknowledgement or clear. Read
+the line: exit 0 is not sync proof.
 
 This is a deliberate safer default for existing installs too. An upgrade does
 not infer approval from prior successful pushes or automatically enroll remotes.
@@ -91,10 +92,10 @@ Do not treat a local `GIT_COMMIT` result from the nightly pass, CLI exit 0, or
 an INFO-only system-check entry as proof of remote backup. Those existing
 signals do not verify publication. A refused upgrade can leave a local commit
 while remote publication is disabled. Review the destination before upgrading,
-then, from that installed root, inspect the helper's actual result:
+then, from that installed root, read the line the helper prints:
 
 ```sh
-node --input-type=module -e "import {syncInstalledVault} from './daemons/vault-sync.mjs'; console.log(JSON.stringify(syncInstalledVault(process.cwd())))"
+node daemons/vault-sync.mjs
 ```
 
 This command can commit and push approved memory; run it only after the
@@ -108,11 +109,9 @@ failure is unconfirmed, not proof that nothing arrived. Compare the exact
 remote branch with local HEAD before deciding on a retry. No deadline,
 background retry, or live backup configuration is changed by this guard.
 
-For the default silent capsule command, note the byte position of the resolved
-memory root's `.daemon-errors.log` before running it and inspect newly appended
-`tag="vault-sync"` records afterward. A historical last line is not this
-invocation's outcome, and an absent new error is not verified success. Preserve
-an unknown or unsynced outcome instead of asserting a backup from silence.
+Failures are also appended to the memory root's `.daemon-errors.log` as
+`tag="vault-sync"` records. An old record there is not this invocation's outcome;
+the printed line is. If the line is missing, keep the outcome as unknown.
 
 ## Checks
 
