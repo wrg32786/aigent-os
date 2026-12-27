@@ -8,9 +8,9 @@
 // aigent.vaultSyncPushUrl config. A clone origin alone is never approval.
 //
 // The close lifecycle is never gated on Git. Every failure is returned rather
-// than thrown; the CLI is silent and always exits 0. A missing remote is an
-// intentional no-op. Git/network failures append one sanitized line to the
-// existing daemon error log.
+// than thrown; the CLI prints the result as one JSON line and always exits 0. A
+// missing remote is an intentional no-op. Git/network failures append one
+// sanitized line to the existing daemon error log.
 
 import {
   lstatSync, readFileSync, readdirSync, realpathSync, statSync,
@@ -55,7 +55,7 @@ function gitEnv() {
   return env;
 }
 
-function git(cwd, args) {
+function git(cwd, args, input) {
   // safeGitDirectory requires .git/config to be a local regular file before
   // any Git command reaches this helper. A regular file cannot contain a hook
   // child, so using it as hooksPath disables hooks even for read commands that
@@ -69,7 +69,8 @@ function git(cwd, args) {
     cwd,
     encoding: 'utf8',
     env: gitEnv(),
-    stdio: ['ignore', 'pipe', 'pipe'],
+    stdio: [input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'],
+    input,
     timeout: GIT_TIMEOUT_MS,
     windowsHide: true,
   });
@@ -528,10 +529,19 @@ export function syncInstalledVault(start, { reason = 'capsule-cycle close' } = {
       // would make a multi-scope commit fail atomically. Commit only scopes
       // whose filtered status actually carries a durable change.
       const pathspec = changedScopes.flatMap(pathspecFor);
-      const added = git(root, [
-        'add', '-A', '--', ...pathspec,
+      // Name each file: `git add -A -- <tree>` with the exclusions above can exit
+      // 1 when an excluded folder is also gitignored. An empty list means it is all
+      // staged already, and `add -A` without a path would stage the whole vault.
+      const listed = git(root, [
+        'ls-files', '-z', '-m', '-d', '-o', '--exclude-standard', '--', ...pathspec,
       ]);
-      if (added.code !== 0) return fail(`git add failed: ${added.err || added.out}`);
+      if (listed.code !== 0) return fail(`git ls-files failed: ${listed.err}`);
+      if (listed.out) {
+        const added = git(root, [
+          '--literal-pathspecs', 'add', '-A', '--pathspec-from-file=-', '--pathspec-file-nul',
+        ], listed.out);
+        if (added.code !== 0) return fail(`git add failed: ${added.err || added.out}`);
+      }
 
       const staged = git(root, ['diff', '--cached', '--quiet', '--', ...pathspec]);
       if (staged.code === 1) {
@@ -603,6 +613,7 @@ if (isMain) {
   const start = process.env.AIGENT_ROOT
     || process.env.CLAUDE_PROJECT_DIR
     || process.cwd();
-  syncInstalledVault(start, { reason });
+  // Exit 0 keeps a backup problem from stopping a close; this line is how it shows.
+  console.log(JSON.stringify(syncInstalledVault(start, { reason })));
   process.exitCode = 0;
 }

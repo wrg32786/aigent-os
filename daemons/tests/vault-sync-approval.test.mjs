@@ -180,14 +180,63 @@ test('authorized push failure retains the local commit and remains lifecycle fai
   assert.match(r.detail, /git push failed/);
   assert.match(f.git('show', 'HEAD:vault/memory/private.md'), /synthetic private/);
   const cli = f.run(true);
-  assert.equal(cli.stdout, '');
+  assert.match(JSON.parse(cli.stdout).detail, /git push failed/);
   assert.equal(cli.stderr, '');
 });
 
-test('unapproved CLI stays fail-soft, while no remote remains the existing silent no-op', (t) => {
+const ignoreStopWriter = (f) => {
+  mkdirSync(path.join(f.root, 'vault/memory/runtime/stop-writer'), { recursive: true });
+  writeFileSync(path.join(f.root, 'vault/memory/runtime/stop-writer/session.json'), '{"offset":1}\n');
+  writeFileSync(path.join(f.root, '.gitignore'), '**/runtime/stop-writer/\n');
+};
+const remoteMemory = (f) => f.git('--git-dir=' + f.remote, '-c', 'core.quotepath=off',
+  'ls-tree', '-r', '--name-only', 'main', '--', 'vault/memory').split('\n');
+
+test('a gitignored stop-writer folder does not stop the sync: adds, edits and deletes all arrive', (t) => {
+  const f = fixture(t);
+  f.approve();
+  writeFileSync(path.join(f.root, 'vault/memory/old.md'), 'to delete\n');
+  assert.equal(f.run().ok, true);
+  ignoreStopWriter(f);
+  rmSync(path.join(f.root, 'vault/memory/old.md'));
+  writeFileSync(path.join(f.root, 'vault/memory/private.md'), 'edited\n');
+  writeFileSync(path.join(f.root, 'vault/memory/a [1] caf\u00e9.md'), 'new\n');
+  const r = f.run();
+  assert.equal(r.ok, true, JSON.stringify(r));
+  assert.equal(r.committed, true);
+  assert.deepEqual(remoteMemory(f), ['vault/memory/a [1] caf\u00e9.md', 'vault/memory/private.md']);
+  assert.equal(f.git('--git-dir=' + f.remote, 'show', 'main:vault/memory/private.md'), 'edited');
+});
+
+test('memory that is already staged is committed, and nothing outside the memory tree is staged with it', (t) => {
+  const f = fixture(t);
+  f.approve();
+  ignoreStopWriter(f);
+  f.git('add', 'vault/memory/private.md');
+  writeFileSync(path.join(f.root, 'outside.txt'), 'not memory\n');
+  const r = f.run();
+  assert.equal(r.ok, true, JSON.stringify(r));
+  assert.equal(r.committed, true);
+  assert.deepEqual(remoteMemory(f), ['vault/memory/private.md']);
+  assert.equal(f.git('diff', '--cached', '--name-only'), '');
+  assert.match(f.git('status', '--porcelain'), /^\?\? outside\.txt$/m);
+});
+
+test('the CLI prints its result as one JSON line, for a sync and for a refusal', (t) => {
+  const f = fixture(t);
+  const refused = f.run(true);
+  assert.equal(refused.stdout.trim().split('\n').length, 1);
+  assert.equal(JSON.parse(refused.stdout).ok, false);
+  assert.match(JSON.parse(refused.stdout).detail, /destination approval missing/);
+  f.approve();
+  assert.deepEqual(JSON.parse(f.run(true).stdout),
+    { ok: true, committed: true, pushed: true, detail: 'committed + pushed + verified' });
+});
+
+test('unapproved CLI stays fail-soft, while no remote remains the existing no-op', (t) => {
   const f = fixture(t);
   const r = f.run(true);
-  assert.equal(r.stdout, '');
+  assert.equal(JSON.parse(r.stdout).ok, false);
   assert.equal(r.stderr, '');
   f.unchanged();
   f.git('remote', 'remove', 'origin');
