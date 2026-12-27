@@ -1802,7 +1802,8 @@ GI_BLOCK="$AIGENT_TMP/gitignore.block"
 # too: it is hand-written rather than generated, but it names the operator's own
 # confidential folders, so it must never be committable from TARGET. Same
 # treatment for namespace-registry.local.json (issue #48): the seat-owned
-# extension registry, hand-written and never generated.
+# extension registry, hand-written and never generated. The lock and temporary
+# names are what a memory writer leaves behind when it is killed mid-write.
 cat > "$GI_BLOCK" <<EOF_GI
 $GI_START
 .aigent/
@@ -1811,6 +1812,10 @@ $MEMORY_REL/embeddings.json.tmp-*
 $MEMORY_REL/HEAT_INDEX.json
 $MEMORY_REL/HEAT_INDEX.json.tmp-*
 $MEMORY_REL/.daemon-errors.log
+$MEMORY_REL/**/*.md.lock
+$MEMORY_REL/**/*.json.lock
+$MEMORY_REL/**/*.tmp
+$MEMORY_REL/**/*.tmp-[0-9]*
 $( [[ "$MEMORY_REL" == "memory" ]] || printf '%s\n' 'memory/.daemon-errors.log' )
 .claude/settings.aigent.json
 .claude/settings.local.json

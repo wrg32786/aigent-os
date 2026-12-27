@@ -513,8 +513,6 @@ export function syncInstalledVault(start, { reason = 'capsule-cycle close' } = {
       `:(exclude,glob)${scope.relative}/embeddings.json.tmp-*`,
       `:(exclude,glob)${scope.relative}/runtime/stop-writer/**`,
       `:(exclude,glob)${scope.relative}/runtime/utterance-journal*.jsonl`,
-      // Left behind when a writer is killed between its lock or temporary file and the rename.
-      ...['*.md.lock', '*.json.lock', '*.tmp', '*.tmp-*'].map((name) => `:(exclude,glob)${scope.relative}/**/${name}`),
     ];
     const changedScopes = [];
     for (const scope of scopes) {
@@ -610,7 +608,7 @@ const isMain = (() => {
 if (isMain) {
   // Refuse anything unrecognised before touching Git: `--help` used to commit and push.
   // A value is free text; only a lone flag-shaped word means it is missing.
-  // `--seat <id>` is accepted and ignored: existing capsule skills pass it.
+  // `--seat <id>` is accepted and ignored: callers outside this repository may pass it.
   const args = process.argv.slice(2);
   const options = {};
   let valid = args.length % 2 === 0;

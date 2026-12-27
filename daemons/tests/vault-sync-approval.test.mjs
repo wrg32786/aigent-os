@@ -264,15 +264,29 @@ test('the CLI refuses unknown or malformed arguments before any Git call', (t) =
   assert.match(f.git('log', '-1', '--format=%s'), /^vault sync: --help follow-up/);
 });
 
-test('leftover lock and temporary files are not committed', (t) => {
+test('with the installer ignore rules, new leftovers stay out and a tracked one can still be deleted', (t) => {
   const f = fixture(t);
   f.approve();
-  mkdirSync(path.join(f.root, 'vault/memory/capsules'));
-  for (const name of ['BODY_STATE.json.lock', 'x.json.tmp', 'capsules/c.md.lock', 'capsules/c.md.tmp-12-ab']) {
-    writeFileSync(path.join(f.root, 'vault/memory', name), 'leftover\n');
-  }
+  const at = (name) => path.join(f.root, 'vault/memory', name);
+  mkdirSync(at('capsules'));
+  writeFileSync(at('old.md.lock'), 'committed by an older sync\n');
   assert.equal(f.run().ok, true);
-  assert.deepEqual(remoteMemory(f), ['vault/memory/private.md']);
+  assert.deepEqual(remoteMemory(f), ['vault/memory/old.md.lock', 'vault/memory/private.md']);
+
+  const installer = readFileSync(new URL('../../install.sh', import.meta.url), 'utf8');
+  const rules = installer.match(/^\$MEMORY_REL\/\*\*\/.+$/gm).map((rule) => rule.trim().replace('$MEMORY_REL', 'vault/memory'));
+  writeFileSync(path.join(f.root, '.gitignore'), rules.join('\n') + '\n');
+  f.git('add', '.gitignore');
+  f.git('commit', '-qm', 'ignore rules');
+  for (const name of ['BODY_STATE.json.lock', 'x.json.tmp', 'capsules/c.md.lock', 'capsules/c.md.tmp-12-ab']) {
+    writeFileSync(at(name), 'leftover\n');
+  }
+  writeFileSync(at('a.tmp-notes.md'), 'a real note\n');
+  rmSync(at('old.md.lock'));
+  const r = f.run();
+  assert.equal(r.ok, true, JSON.stringify(r));
+  assert.deepEqual(remoteMemory(f), ['vault/memory/a.tmp-notes.md', 'vault/memory/private.md']);
+  assert.equal(f.git('status', '--porcelain', '--', 'vault'), '');
 });
 
 test('unapproved CLI stays fail-soft, while no remote remains the existing no-op', (t) => {

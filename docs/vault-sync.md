@@ -104,7 +104,8 @@ with both `ok: true` and `pushed: true` establishes verified publication.
 Capture the result for that invocation. No-remote no-op is not a backup.
 The options are `--reason <text>` and `--seat <id>`, which is accepted for older
 callers and changes nothing. Any other argument, `--help` included, is refused
-before Git runs, with `ok: false` and the usage in `detail`.
+before Git runs, with `ok: false` and the usage in `detail`. A refused argument is
+only printed, not logged.
 
 The existing 10-second per-Git-command deadline also caps pushes. On a slow
 first transfer, the remote may advance before the child times out. Such a
@@ -112,7 +113,7 @@ failure is unconfirmed, not proof that nothing arrived. Compare the exact
 remote branch with local HEAD before deciding on a retry. No deadline,
 background retry, or live backup configuration is changed by this guard.
 
-Failures are also appended to the memory root's `.daemon-errors.log` as
+Sync failures are also appended to the memory root's `.daemon-errors.log` as
 `tag="vault-sync"` records. An old record there is not this invocation's outcome;
 the printed line is. If the line is missing, keep the outcome as unknown.
 

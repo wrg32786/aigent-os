@@ -44,6 +44,10 @@ vault/memory/embeddings.json
 vault/memory/HEAT_INDEX.json
 vault/memory/HEAT_INDEX.json.tmp-*
 vault/memory/.daemon-errors.log
+vault/memory/**/*.md.lock
+vault/memory/**/*.json.lock
+vault/memory/**/*.tmp
+vault/memory/**/*.tmp-[0-9]*
 memory/.daemon-errors.log
 .claude/settings.aigent.json
 # aigent-os:generated-state:end
