@@ -1814,8 +1814,8 @@ $MEMORY_REL/HEAT_INDEX.json.tmp-*
 $MEMORY_REL/.daemon-errors.log
 $MEMORY_REL/**/*.md.lock
 $MEMORY_REL/**/*.json.lock
-$MEMORY_REL/**/*.tmp
-$MEMORY_REL/**/*.tmp-[0-9]*
+$MEMORY_REL/**/*.md.tmp-[0-9]*
+$MEMORY_REL/**/*.json.tmp-[0-9]*
 $( [[ "$MEMORY_REL" == "memory" ]] || printf '%s\n' 'memory/.daemon-errors.log' )
 .claude/settings.aigent.json
 .claude/settings.local.json

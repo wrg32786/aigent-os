@@ -268,24 +268,26 @@ test('with the installer ignore rules, new leftovers stay out and a tracked one 
   const f = fixture(t);
   f.approve();
   const at = (name) => path.join(f.root, 'vault/memory', name);
-  mkdirSync(at('capsules'));
+  for (const dir of ['capsules', 'p.tmp', 'p.tmp-2026']) mkdirSync(at(dir));
+  writeFileSync(at('p.tmp/kept.md'), 'a real note\n');
   writeFileSync(at('old.md.lock'), 'committed by an older sync\n');
   assert.equal(f.run().ok, true);
-  assert.deepEqual(remoteMemory(f), ['vault/memory/old.md.lock', 'vault/memory/private.md']);
+  assert.deepEqual(remoteMemory(f), ['vault/memory/old.md.lock', 'vault/memory/p.tmp/kept.md', 'vault/memory/private.md']);
 
   const installer = readFileSync(new URL('../../install.sh', import.meta.url), 'utf8');
   const rules = installer.match(/^\$MEMORY_REL\/\*\*\/.+$/gm).map((rule) => rule.trim().replace('$MEMORY_REL', 'vault/memory'));
   writeFileSync(path.join(f.root, '.gitignore'), rules.join('\n') + '\n');
   f.git('add', '.gitignore');
   f.git('commit', '-qm', 'ignore rules');
-  for (const name of ['BODY_STATE.json.lock', 'x.json.tmp', 'capsules/c.md.lock', 'capsules/c.md.tmp-12-ab']) {
+  for (const name of ['BODY_STATE.json.lock', 'x.json.tmp-7-cd', 'capsules/c.md.lock', 'capsules/c.md.tmp-12-ab']) {
     writeFileSync(at(name), 'leftover\n');
   }
-  writeFileSync(at('a.tmp-notes.md'), 'a real note\n');
+  for (const note of ['a.tmp-notes.md', 'p.tmp/kept.md', 'p.tmp/new.md', 'p.tmp-2026/new.md']) writeFileSync(at(note), 'edited\n');
   rmSync(at('old.md.lock'));
   const r = f.run();
   assert.equal(r.ok, true, JSON.stringify(r));
-  assert.deepEqual(remoteMemory(f), ['vault/memory/a.tmp-notes.md', 'vault/memory/private.md']);
+  assert.deepEqual(remoteMemory(f), ['a.tmp-notes.md', 'p.tmp-2026/new.md', 'p.tmp/kept.md', 'p.tmp/new.md', 'private.md']
+    .map((note) => `vault/memory/${note}`));
   assert.equal(f.git('status', '--porcelain', '--', 'vault'), '');
 });
 
