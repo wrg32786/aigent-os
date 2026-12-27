@@ -102,6 +102,9 @@ This command can commit and push approved memory; run it only after the
 operator's destination decision, not as a read-only diagnostic. Only a result
 with both `ok: true` and `pushed: true` establishes verified publication.
 Capture the result for that invocation. No-remote no-op is not a backup.
+The options are `--reason <text>` and `--seat <id>`, which is accepted for older
+callers and changes nothing. Any other argument, `--help` included, is refused
+before Git runs, with `ok: false` and the usage in `detail`.
 
 The existing 10-second per-Git-command deadline also caps pushes. On a slow
 first transfer, the remote may advance before the child times out. Such a

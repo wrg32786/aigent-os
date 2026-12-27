@@ -513,6 +513,8 @@ export function syncInstalledVault(start, { reason = 'capsule-cycle close' } = {
       `:(exclude,glob)${scope.relative}/embeddings.json.tmp-*`,
       `:(exclude,glob)${scope.relative}/runtime/stop-writer/**`,
       `:(exclude,glob)${scope.relative}/runtime/utterance-journal*.jsonl`,
+      // Left behind when a writer is killed between its lock or temporary file and the rename.
+      ...['*.md.lock', '*.json.lock', '*.tmp', '*.tmp-*'].map((name) => `:(exclude,glob)${scope.relative}/**/${name}`),
     ];
     const changedScopes = [];
     for (const scope of scopes) {
@@ -606,14 +608,27 @@ const isMain = (() => {
 })();
 
 if (isMain) {
-  const reasonIndex = process.argv.indexOf('--reason');
-  const reason = reasonIndex >= 0 && process.argv[reasonIndex + 1]
-    ? process.argv[reasonIndex + 1]
-    : 'capsule-cycle close';
+  // Refuse anything unrecognised before touching Git: `--help` used to commit and push.
+  // A value is free text; only a lone flag-shaped word means it is missing.
+  // `--seat <id>` is accepted and ignored: existing capsule skills pass it.
+  const args = process.argv.slice(2);
+  const options = {};
+  let valid = args.length % 2 === 0;
+  for (let i = 0; i < args.length; i += 2) {
+    const value = (args[i + 1] ?? '').trim();
+    if (!['--reason', '--seat'].includes(args[i]) || !value || /^-\S*$/.test(value)) valid = false;
+    options[args[i]] = value;
+  }
+  const reason = options['--reason'] || 'capsule-cycle close';
   const start = process.env.AIGENT_ROOT
     || process.env.CLAUDE_PROJECT_DIR
     || process.cwd();
   // Exit 0 keeps a backup problem from stopping a close; this line is how it shows.
-  console.log(JSON.stringify(syncInstalledVault(start, { reason })));
+  console.log(JSON.stringify(valid ? syncInstalledVault(start, { reason }) : {
+    ok: false,
+    committed: false,
+    pushed: false,
+    detail: 'refused, nothing synced: bad arguments. Usage: vault-sync.mjs [--reason <text>] [--seat <id>]',
+  }));
   process.exitCode = 0;
 }

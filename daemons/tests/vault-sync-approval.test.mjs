@@ -2,11 +2,11 @@
 // Real Git repositories and local bare remotes only. No provider/network calls.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const SYNC = new URL('../vault-sync.mjs', import.meta.url);
 const KEY = 'aigent.vaultSyncPushUrl';
@@ -231,6 +231,48 @@ test('the CLI prints its result as one JSON line, for a sync and for a refusal',
   f.approve();
   assert.deepEqual(JSON.parse(f.run(true).stdout),
     { ok: true, committed: true, pushed: true, detail: 'committed + pushed + verified' });
+});
+
+test('the CLI refuses unknown or malformed arguments before any Git call', (t) => {
+  const f = fixture(t);
+  f.approve();
+  const trace = path.join(f.base, 'git-calls.log');
+  const preload = path.join(f.base, 'trace.mjs');
+  // The helper strips GIT_TRACE, so record its Git calls here instead.
+  writeFileSync(preload, `import cp from 'node:child_process'; import { appendFileSync } from 'node:fs';
+    import { syncBuiltinESMExports } from 'node:module';
+    const real = cp.spawnSync;
+    cp.spawnSync = (...a) => { appendFileSync(${JSON.stringify(trace)}, a[0] + '\\n'); return real(...a); };
+    syncBuiltinESMExports();`);
+  const cli = (...args) => {
+    const r = spawnSync(process.execPath, ['--import', pathToFileURL(preload).href, fileURLToPath(SYNC), ...args],
+      { cwd: f.root, env: f.env, encoding: 'utf8', timeout: 30_000 });
+    assert.equal(r.status, 0, r.stderr);
+    return JSON.parse(r.stdout);
+  };
+  for (const args of [['--help'], ['-h'], ['--dry-run'], ['now'], ['--reason'], ['--reason', ' '],
+    ['--reason', '--help'], ['--reason', 'x', '--help'], ['--help', '--reason', 'x'],
+    ['--seat'], ['--seat', '--help'], ['--seat', 'x', '--help']]) {
+    const r = cli(...args);
+    assert.deepEqual([r.ok, r.committed, r.pushed], [false, false, false], args.join(' '));
+    assert.match(r.detail, /Usage/);
+    assert.equal(existsSync(trace), false, `${args.join(' ')} must not call Git`);
+  }
+  f.unchanged();
+  assert.equal(cli('--seat', 'x', '--reason', '--help follow-up').ok, true);
+  assert.equal(existsSync(trace), true, 'the trace must record Git on a good call');
+  assert.match(f.git('log', '-1', '--format=%s'), /^vault sync: --help follow-up/);
+});
+
+test('leftover lock and temporary files are not committed', (t) => {
+  const f = fixture(t);
+  f.approve();
+  mkdirSync(path.join(f.root, 'vault/memory/capsules'));
+  for (const name of ['BODY_STATE.json.lock', 'x.json.tmp', 'capsules/c.md.lock', 'capsules/c.md.tmp-12-ab']) {
+    writeFileSync(path.join(f.root, 'vault/memory', name), 'leftover\n');
+  }
+  assert.equal(f.run().ok, true);
+  assert.deepEqual(remoteMemory(f), ['vault/memory/private.md']);
 });
 
 test('unapproved CLI stays fail-soft, while no remote remains the existing no-op', (t) => {
