@@ -41,7 +41,7 @@ import { unsafeRawTranscriptDelta } from './raw-acquisitions.mjs';
 import { framingFrontmatter, framingBanner } from './memory-hygiene/resume-framing.mjs';
 
 const require = createRequire(import.meta.url);
-const { atomicUpdateJson } = require('./memory-hygiene/atomic-state.cjs');
+const { atomicUpdate, atomicUpdateJson } = require('./memory-hygiene/atomic-state.cjs');
 const { redact } = require('./redact.cjs');
 
 const SELF = fileURLToPath(import.meta.url);
@@ -1101,33 +1101,17 @@ ${CAPSULE_SECTIONS.map(({ title, anchor }) => `## ${title}\n${anchor}`).join('\n
     }
   }
 
-  // Write the capsule. tmp+rename first; if rename can't land (AV lock etc.),
-  // fall back to a direct write — non-atomicity beats data loss. If NOTHING
-  // lands, exit WITHOUT advancing state so next turn retries this same delta.
-  const tmp = capPath + '.tmp';
-  let committed = false;
-  let staged = false;
+  // Write the capsule by tmp+rename only. A direct write empties its target
+  // first, so on a full disk it destroyed the one good copy. If the commit
+  // fails, the capsule on disk is unchanged: exit WITHOUT advancing state, and
+  // the next turn retries this same delta from the transcript.
   try {
-    writeFileSync(tmp, doc);
-    staged = true;
+    atomicUpdate(capPath, () => doc);
   } catch (e) {
-    logErr(root, `capsule tmp write failed; attempting direct write: ${e?.message || e}`);
+    logErr(root, `capsule write failed: ${e?.message || e}; existing capsule left as it was, state NOT advanced, will retry next turn`);
+    outcome = 'error:write-failed';
+    process.exit(0);
   }
-  if (staged) {
-    try { renameSync(tmp, capPath); committed = true; } catch {
-      try { rmSync(capPath, { force: true }); renameSync(tmp, capPath); committed = true; } catch {
-        // Direct fallback below also covers a rename failure after the target
-        // was removed.
-      }
-    }
-  }
-  if (!committed) {
-    try { writeFileSync(capPath, doc); committed = true; } catch (e3) {
-      logErr(root, `capsule write failed (tmp+rename AND direct): ${e3?.message || e3} — state NOT advanced, will retry next turn`);
-    }
-  }
-  try { rmSync(tmp, { force: true }); } catch {}
-  if (!committed) { outcome = 'error:write-failed'; process.exit(0); }
 
   // Pointer: aigent-OS is single-operator, so the pointer always lives at
   // BODY_STATE.json's state.last_capsule — a COMPATIBILITY hint for orientation
@@ -1177,8 +1161,8 @@ ${CAPSULE_SECTIONS.map(({ title, anchor }) => `## ${title}\n${anchor}`).join('\n
 process.exit(0);
 }
 
-// Atomic-ish JSON state write (tmp+rename, direct-write fallback) — the same
-// discipline as the capsule doc; a torn state file causes duplicate-merge noise.
+// Atomic-ish JSON state write (tmp+rename, direct-write fallback). Unlike the capsule,
+// this file can be rebuilt; a torn one causes duplicate-merge noise.
 // Every receipt leaves here carrying WRITER_IDENTITY; callers cannot omit it.
 function writeState(file, obj) {
   const stamped = { ...obj, ...WRITER_IDENTITY };

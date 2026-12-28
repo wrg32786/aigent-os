@@ -7,14 +7,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync,
+  copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { validateCapsuleText } from '../capsule-verb.mjs';
 import { FRAMING_KEYS } from '../memory-hygiene/resume-framing.mjs';
 
@@ -629,20 +629,85 @@ test('a throwing content gate is logged but the capsule still lands', () => {
   });
 });
 
-test('a failed temporary write falls back to a direct capsule write', () => {
+test('a blocked .tmp path does not stop the capsule, on the first turn or a later one', () => {
   withFixture((fixture) => {
-    const sessionId = 'tmpfail1-direct-fallback';
+    const sessionId = 'tmpfail1-blocked-path';
     const capsulePath = expectedCapsulePath(fixture, sessionId);
     mkdirSync(`${capsulePath}.tmp`);
-    const result = runWorker(fixture, [assistantEvent('DIRECT_WRITE_SENTINEL')], {
-      sessionId,
-    });
-    assertWorkerFlushed(result);
-    assert.equal(result.capsulePath, capsulePath);
-    assert.match(result.doc, /DIRECT_WRITE_SENTINEL/);
-    assert.match(errorLog(fixture), /capsule tmp write failed; attempting direct write/);
+    const events = [assistantEvent('FIRST_TURN')];
+    assertWorkerFlushed(runWorker(fixture, events, { sessionId }));
+    events.push(assistantEvent('SECOND_TURN'));
+    const second = runWorker(fixture, events, { sessionId });
+    assertWorkerFlushed(second);
+    assert.equal(second.capsulePath, capsulePath);
+    assert.match(second.doc, /SECOND_TURN/);
   });
 });
+
+// Preload for the worker. 'full' makes every capsule write behave as on a full
+// disk: the target is emptied, a few bytes land, then ENOSPC. 'locked' lets the
+// temporary file land but refuses the rename, and the direct write is full.
+function capsuleFaultEnv(fixture, fault) {
+  const preload = path.join(fixture.base, 'capsule-fault.mjs');
+  writeFileSync(preload, `
+    import fs from 'node:fs';
+    import path from 'node:path';
+    import { syncBuiltinESMExports } from 'node:module';
+    const { writeFileSync, renameSync } = fs;
+    const inCapsules = (file) => path.basename(path.dirname(String(file))) === 'capsules';
+    const fail = (code) => { throw Object.assign(new Error(code + ': forced'), { code }); };
+    fs.writeFileSync = (file, data, ...rest) => {
+      if (inCapsules(file) && (${JSON.stringify(fault)} === 'full' || String(file).endsWith('.md'))) {
+        writeFileSync(file, String(data).slice(0, 10));
+        fail('ENOSPC');
+      }
+      return writeFileSync(file, data, ...rest);
+    };
+    fs.renameSync = (from, to) => {
+      if (inCapsules(from)) fail('EPERM');
+      return renameSync(from, to);
+    };
+    syncBuiltinESMExports();
+  `);
+  return { NODE_OPTIONS: `--import=${pathToFileURL(preload).href}` };
+}
+
+for (const [fault, code] of [['full', 'ENOSPC'], ['locked', 'EPERM']]) {
+  test(`a failed write (${fault}) leaves the capsule byte-identical, and the next turn catches up`, () => {
+    withFixture((fixture) => {
+      const sessionId = `fault-${fault}-existing`;
+      const events = [assistantEvent('FIRST_TURN')];
+      const first = runWorker(fixture, events, { sessionId });
+      assertWorkerFlushed(first);
+
+      events.push(assistantEvent('SECOND_TURN'));
+      const failed = runWorker(fixture, events, { sessionId, env: capsuleFaultEnv(fixture, fault) });
+      assert.equal(failed.run.status, 0, failed.run.stderr);
+      assert.match(failed.run.stdout, /SWE_OUTCOME:error:write-failed/);
+      assert.equal(failed.doc, first.doc);
+      assert.deepEqual(failed.state, first.state);
+      assert.deepEqual(readdirSync(fixture.capsules), [path.basename(first.capsulePath)]);
+      assert.match(errorLog(fixture), new RegExp(`capsule write failed: ${code}`));
+
+      events.push(assistantEvent('THIRD_TURN'));
+      const next = runWorker(fixture, events, { sessionId });
+      assertWorkerFlushed(next);
+      for (const turn of [/FIRST_TURN/, /SECOND_TURN/, /THIRD_TURN/]) assert.match(next.doc, turn);
+    });
+  });
+
+  test(`a failed first write (${fault}) leaves no partial capsule`, () => {
+    withFixture((fixture) => {
+      const result = runWorker(fixture, [assistantEvent()], {
+        sessionId: `new-${fault}-session`,
+        env: capsuleFaultEnv(fixture, fault),
+      });
+      assert.match(result.run.stdout, /SWE_OUTCOME:error:write-failed/);
+      assert.equal(result.state, null);
+      assert.deepEqual(readdirSync(fixture.capsules), []);
+    });
+  });
+}
 
 test('the next Stop heals all three defective fields in an existing legacy autosave', () => {
   withFixture((fixture) => {
