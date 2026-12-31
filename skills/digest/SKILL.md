@@ -32,11 +32,11 @@ Background curation tier. Reviews staged candidates and asks the operator to:
 
 1. Read `vault/memory/MEMORY_CANDIDATES.md` (or the documented `memory/`
    fallback). Take the table rows with status
-   `staged` and the list lines tagged `[status: staged]`, outside code fences.
+   `staged` and the bullet lines tagged `[status: staged]`, outside code fences.
 2. Group by `type` (decision / preference / doctrine / project / person / skill).
 3. Surface each group to the operator: source phrase, suggested destination, confidence.
 4. For each, the operator answers in one word: promote / skip / supersede / defer.
 5. Apply the action. Update `status` and `digested_on` fields; on a tagged
-   list line, change the tag to the new status.
+   bullet line, change the tag to the new status.
 
 NEVER auto-promote. Only act on the operator's word.

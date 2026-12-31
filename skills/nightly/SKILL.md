@@ -228,7 +228,7 @@ nonnegative integer `total_notes`. A fresh mtime with stale content is red.
 ## Leg D - Digest
 
 Read the canonical `MEMORY_CANDIDATES.md` and count, outside code fences, the
-table rows with status `staged` and the list lines tagged `[status: staged]`. Do not promote, skip, supersede, or simulate an
+table rows with status `staged` and the bullet lines tagged `[status: staged]`. Do not promote, skip, supersede, or simulate an
 operator answer.
 
 - Zero of both: `status=skipped exit=0
