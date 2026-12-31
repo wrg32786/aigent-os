@@ -210,7 +210,10 @@ function bashExecutable() {
 
 function stagedMemoryCandidateCount(paths) {
   const text = optionalText(paths, 'MEMORY_CANDIDATES.md', { required: true });
-  return (maskMarkdownFences(text).match(/\|[ \t]*staged[ \t]*\|/gi) || []).length;
+  const masked = maskMarkdownFences(text);
+  const tableRows = masked.match(/\|[ \t]*staged[ \t]*\|/gi) || [];
+  const bullets = masked.match(/\[status:[ \t]*staged[ \t]*\]/gi) || [];
+  return tableRows.length + bullets.length;
 }
 
 export function stagedNightlyCandidateCount(paths) {
