@@ -22,7 +22,7 @@ Three modes:
 
 **`/agent-fitness`** (no args) — runs `python3 daemons/agent-fitness-report.py`. Surfaces:
 - Total dispatches (all-time, last 30d, last 7d)
-- Per-agent calibration table (Total / Clean / Blocked / Errored / Partial / Ratio)
+- Per-agent calibration table (Total / Clean / Blocked / Errored / Refused / Partial / Ratio)
 - Per-agent recent outcome trend (last 10 dispatches encoded as `c7 b1 e0 p0`)
 - ⚠ Repeat-blocker callouts (any agent with >=2 blocks in window)
 - Top 3 failing (agent, task) pairs
@@ -31,7 +31,7 @@ Three modes:
 
 ## Computation
 
-Calibration ratio per agent: `clean / (total − errored)`. The denominator excludes hard errors (infrastructure/tool failures) and only counts agent-level outcomes.
+Calibration ratio per agent: `clean / (total − errored − refused)`. The denominator excludes hard errors (infrastructure/tool failures) and dispatches a hook refused before the agent ran, and only counts agent-level outcomes.
 
 Trend signal: any agent with >=2 blocks in the window surfaces a repeat-blocker callout. The classifier was hardened in v0.5.1 to catch real Lyra-style block patterns ("BLOCKED:", "are denied", "blocker-found" etc).
 

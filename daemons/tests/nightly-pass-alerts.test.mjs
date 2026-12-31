@@ -201,6 +201,7 @@ test('digest counts staged table rows and tagged bullets outside code fences', (
     '- Second [status: staged]',
     '- Third [status:staged]',
     '- Fourth [status: accepted]',
+    '| Quotes [status: staged] | skipped |',
     '```md',
     '| Example | staged |',
     '- Example [status: staged]',

@@ -212,7 +212,7 @@ function stagedMemoryCandidateCount(paths) {
   const text = optionalText(paths, 'MEMORY_CANDIDATES.md', { required: true });
   const masked = maskMarkdownFences(text);
   const tableRows = masked.match(/\|[ \t]*staged[ \t]*\|/gi) || [];
-  const bullets = masked.match(/\[status:[ \t]*staged[ \t]*\]/gi) || [];
+  const bullets = masked.match(/^[ \t]*[-*+][ \t].*\[status:[ \t]*staged[ \t]*\]/gim) || [];
   return tableRows.length + bullets.length;
 }
 

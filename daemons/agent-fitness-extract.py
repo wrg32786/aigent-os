@@ -46,7 +46,7 @@ def find_latest_jsonl(project_dir):
 def classify_outcome(result_content_str, is_error):
     """Apply heuristic classification to tool_result content."""
     s = result_content_str.lower()
-    if "pretooluse:agent hook error" in s:
+    if is_error and "pretooluse:agent hook error" in s:
         return "refused", "Agent hook refused the dispatch"
     if is_error or "inputvalidationerror" in s or '"error":' in s or "tool_use_error" in s:
         return "errored", "is_error or error keyword in result"

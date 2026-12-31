@@ -76,14 +76,16 @@ def calibration(rows, agent):
     by_outcome = Counter(r["outcome"] for r in sub)
     total = len(sub)
     errored = by_outcome.get("errored", 0)
+    refused = by_outcome.get("refused", 0)
     clean = by_outcome.get("clean", 0)
-    nonerr = total - errored
+    nonerr = total - errored - refused
     ratio = (clean / nonerr) if nonerr else None
     return {
         "total": total,
         "clean": clean,
         "blocked": by_outcome.get("blocked", 0),
         "errored": errored,
+        "refused": refused,
         "partial": by_outcome.get("partial", 0),
         "ratio": ratio,
     }
@@ -121,13 +123,13 @@ def main():
     agents = sorted(set(r["agent"] for r in window_rows))
 
     print(f"Per-agent calibration ({'last ' + str(args.days) + 'd' if args.days else 'all-time'}):")
-    print("  Fields: agent, total, clean, blocked, errored, partial, ratio")
+    print("  Fields: agent, total, clean, blocked, errored, refused, partial, ratio")
     for a in agents:
         c = calibration(window_rows, a)
         ratio_str = f"{c['ratio']:.0%}" if c["ratio"] is not None else "n/a"
         print(
             f"  agent={inert(a, 120)} total={c['total']} clean={c['clean']} "
-            f"blocked={c['blocked']} errored={c['errored']} partial={c['partial']} "
+            f"blocked={c['blocked']} errored={c['errored']} refused={c['refused']} partial={c['partial']} "
             f"ratio={ratio_str}"
         )
     print()
@@ -140,7 +142,7 @@ def main():
     for a in sorted(by_agent.keys()):
         recent = by_agent[a][-10:]
         c = Counter(recent)
-        trend = " ".join(f"{o[0]}{c[o]}" for o in ("clean", "blocked", "errored", "partial") if c.get(o))
+        trend = " ".join(f"{o[0]}{c[o]}" for o in ("clean", "blocked", "errored", "refused", "partial") if c.get(o))
         print(f"  agent={inert(a, 120)} last_{len(recent)}: {trend}")
     print()
 
@@ -155,7 +157,7 @@ def main():
 
     # Top failing (agent, task) pairs
     failing = [(r["agent"], r["task"][:40], r["outcome"], r["notes"])
-               for r in window_rows if r["outcome"] in ("blocked", "errored", "partial")]
+               for r in window_rows if r["outcome"] in ("blocked", "errored", "refused", "partial")]
     if failing:
         # Group by (agent, task-head) and count
         pair_counts = Counter((a, t) for a, t, _, _ in failing)

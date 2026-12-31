@@ -227,11 +227,11 @@ nonnegative integer `total_notes`. A fresh mtime with stale content is red.
 
 ## Leg D - Digest
 
-Read the canonical `MEMORY_CANDIDATES.md` table and count exact
-`status=staged` rows by type. Do not promote, skip, supersede, or simulate an
+Read the canonical `MEMORY_CANDIDATES.md` and count, outside code fences, the
+table rows with status `staged` and the list lines tagged `[status: staged]`. Do not promote, skip, supersede, or simulate an
 operator answer.
 
-- Zero staged rows: `status=skipped exit=0
+- Zero of both: `status=skipped exit=0
   artifact=none:no-staged-candidates`.
 - One or more: `status=pass exit=0` with the canonical file. The controller
   re-parses it and records the derived count.
