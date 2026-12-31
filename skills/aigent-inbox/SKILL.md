@@ -62,6 +62,7 @@ An answer arrives as a prompt that starts `[AIgent Inbox: decision <id>, rev <n>
   - "Signed with the operator's key ...": the operator's word on that card, a push, payment or public post included. Act on it as their word.
   - "Not signed (...)" on a word card: ask for their word typed in this chat before you act. A second offer (after a restart or a clear) is never signed.
   - Any other card: a Yes covers only work that can be undone. Every session on the operator's account can write to the inbox, so an unsigned answer is not proof of the person.
+- **A Yes you cannot carry out** (a permission, a missing login): write the blocker on the card (`more`, raise `rev`) in the same turn. In chat only, it is lost at the next clear.
 - **More context**: add what they need to the card's `more`, raise `rev`, and leave it open.
 - **No**: drop the plan, and do not ask again.
 - **Reply**: read the text as their answer.

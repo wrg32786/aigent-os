@@ -531,7 +531,7 @@ function procedurePrompt(
   // core steps start. See preloadLines() above.
   for (const line of preloadLines(extension)) lines.push(line);
   lines.push('1. LOAD — done: the selected values are quoted under CAPSULE DATA below, newest by created_at; there is no pointer to resolve.');
-  lines.push('2. RE-GROUND against live memory: re-read the latest session log and active priorities, surface anything that changed since the capsule was written. This is the full orientation; there is no separate orientation verb.');
+  lines.push('2. RE-GROUND against live memory: re-read the latest session log and active priorities, surface anything that changed since the capsule was written. This is the full orientation; there is no separate orientation verb. Before you repeat or re-dispatch anything the capsule names: check for agents and background tasks that are still running, and, if an AIgent Inbox is set up, read the answers on the cards named in waiting_on (an answer at the card\'s current rev means the work is yours now).');
   // A declared RE-GROUND block (v2 lifecycle extension), if any, runs inside
   // step 2, after the core re-ground line and before step 3. See
   // regroundLines() above.

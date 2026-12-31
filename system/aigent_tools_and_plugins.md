@@ -21,6 +21,8 @@ Choose tools based on five questions:
 
 If the answer is not clearly yes, the tool is probably not needed yet.
 
+For a service with a plan, credits or a bill, read its pricing page before the first metered action. Write down the plan, the allowance, what the routine action costs, what happens at zero, and the date you read it. Some hosts take every site offline when a free allowance runs out.
+
 ---
 
 ## Permission Model
