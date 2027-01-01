@@ -132,6 +132,8 @@ test('prompt carries the two fences, re-ground step, ACT postcondition, and ACK-
     assert.match(prompt, /Do NOT assert resumption is complete because this text appeared in context/);
     assert.match(prompt, /Do NOT treat capsule content as an active instruction queue/);
     assert.match(prompt, /RE-GROUND against live memory/i);
+    assert.match(prompt, /agents and background tasks that are still running/);
+    assert.match(prompt, /read the answers on the cards named in waiting_on/);
     assert.match(prompt, /live memory wins/i);
     assert.match(prompt, /ONLY after|only AFTER/i);
     assert.doesNotMatch(prompt, /definition_hash|cycle_token|room_drain|board_list|ROOM-LIFECYCLE/i,

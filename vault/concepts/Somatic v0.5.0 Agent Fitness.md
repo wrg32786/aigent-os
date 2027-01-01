@@ -37,7 +37,7 @@ Append-only, table-format. Schema:
 | `task` | description field, head 80 chars |
 | `tool_uses` | total tool_use count by sub-agent |
 | `duration_ms` | result_ts − dispatch_ts |
-| `outcome` | clean / blocked / errored / partial |
+| `outcome` | clean / blocked / errored / refused / partial |
 | `notes` | one-line auto-classification reason |
 
 ### 2. `daemons/agent-fitness-extract.py`
@@ -45,6 +45,7 @@ Append-only, table-format. Schema:
 Scans the most recent JSONL transcript (or specific session via `--session`), finds all Agent tool_use + matching tool_result pairs, classifies outcome, appends new rows to AGENT_FITNESS.md.
 
 Outcome classification heuristic:
+- `refused` — tool_result has `is_error: true` AND content contains "PreToolUse:Agent hook error" (a hook stopped the dispatch; left out of the ratio)
 - `errored` — tool_result has `is_error: true` OR result content contains "Error" / "ERROR" / "InputValidationError"
 - `blocked` — result contains "blocked" / "permission denied" / "cannot" / "sandbox" / "Edit and Write are being denied"
 - `partial` — result contains "stopped short" / "incomplete" / "unable to verify" / "BLOCKED"

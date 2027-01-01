@@ -23,11 +23,12 @@ Populated by `daemons/agent-fitness-extract.py` from JSONL transcripts. See [[co
 | `task` | description, head 80 chars |
 | `tool_uses` | total tool_use count by sub-agent |
 | `duration_ms` | result_ts − dispatch_ts |
-| `outcome` | clean / blocked / errored / partial |
+| `outcome` | clean / blocked / errored / refused / partial |
 | `notes` | one-line classification reason |
 
 ## Outcome classification
 
+- `refused` — tool_result `is_error: true` AND content contains "PreToolUse:Agent hook error" (a hook stopped the dispatch; left out of the ratio)
 - `errored` — tool_result `is_error: true` OR content contains "Error" / "InputValidationError"
 - `blocked` — content contains "blocked" / "permission denied" / "sandbox" / "denied"
 - `partial` — content contains "stopped short" / "incomplete" / "unable to verify"

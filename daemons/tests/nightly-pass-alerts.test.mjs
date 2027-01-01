@@ -192,6 +192,31 @@ test('mutation proof: missing canonical candidate inputs fail pass admission', (
   proof('RESTORE canonical-inputs', restored);
 });
 
+test('digest counts staged table rows and tagged bullets outside code fences', () => {
+  const { root } = fixture('digest');
+  write(root, 'vault/memory/MEMORY_CANDIDATES.md', [
+    '| Candidate | Status |',
+    '|---|---|',
+    '| First | staged |',
+    '- Second [status: staged]',
+    '- Third [status:staged]',
+    '- Fourth [status: accepted]',
+    '| Quotes [status: staged] | skipped |',
+    '```md',
+    '| Example | staged |',
+    '- Example [status: staged]',
+    '```',
+  ].join('\n'));
+  const begin = runNode(PASS_CLI, ['begin', '--root', root, '--no-deliver'], { root });
+  assert.equal(begin.status, 0, begin.stderr);
+  const skip = runNode(PASS_CLI, [
+    'record', '--root', root, '--checkpoint', 'digest', '--status', 'skipped',
+    '--artifact', 'none:no-staged-candidates', '--exit-code', '0', '--no-deliver',
+  ], { root });
+  assert.equal(skip.status, 1, skip.stderr || skip.stdout);
+  assert.match(skip.stdout, /digest skip requires zero staged rows; observed=3\b/);
+});
+
 test('mutation proof: pass dating and freshness use the same configured time zone', () => {
   const { root } = fixture('time-zone');
   const log = write(root, 'vault/memory/runtime/NIGHTLY_LOG.md', `## Nightly Pass -- ${PASS_DATE} (fixture)\n`);
